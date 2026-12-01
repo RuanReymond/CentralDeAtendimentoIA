@@ -1,11 +1,18 @@
-import type { AiProvider } from "./ai.provider";
-import { classificacaoSchema, type Classificacao } from "./ai.schema";
+import type { AiProvider, Correcao, OpcoesChamada } from "./ai.provider";
+import type { Classificacao } from "./ai.schema";
+import { analisarResposta } from "./validar-resposta";
 
 export type MotivoFalha = "timeout" | "provedor_indisponivel" | "json_invalido" | "contrato_invalido";
 
 export type ResultadoClassificacao =
-  | { ok: true; classificacao: Classificacao }
-  | { ok: false; motivo: MotivoFalha; detalhe: string };
+  | { ok: true; classificacao: Classificacao; tentativas: number; recuperada: boolean }
+  | { ok: false; motivo: MotivoFalha; detalhe: string; tentativas: number; respostaBruta: string | null };
+
+export interface OpcoesClassificacao {
+  timeoutMs: number;
+  // Quantas vezes pedir de novo quando a resposta vem inválida (além da primeira chamada).
+  maxRetentativas: number;
+}
 
 class ErroTimeout extends Error {}
 
@@ -21,35 +28,66 @@ function comTimeout<T>(promessa: Promise<T>, ms: number, aoEstourar: () => void)
   return Promise.race([promessa, limite]).finally(() => clearTimeout(timer));
 }
 
+type Chamada =
+  | { ok: true; bruto: string }
+  | { ok: false; motivo: "timeout" | "provedor_indisponivel"; detalhe: string };
+
+// Uma chamada à IA, com tempo limite. Erros de comunicação (timeout, API fora do ar) NÃO são
+// retentados aqui: esse tratamento (espera crescente, circuit breaker, fila) é a etapa 7.
+async function chamarIa(provider: AiProvider, mensagem: string, opcoes: OpcoesChamada, timeoutMs: number): Promise<Chamada> {
+  const controle = new AbortController();
+  let estourou = false; // marcado ANTES de cancelar: o provedor pode rejeitar a promessa ao ser cancelado
+  try {
+    const bruto = await comTimeout(
+      provider.classificar(mensagem, { ...opcoes, signal: controle.signal }),
+      timeoutMs,
+      () => {
+        estourou = true;
+        controle.abort();
+      },
+    );
+    return { ok: true, bruto };
+  } catch (erro) {
+    if (estourou || erro instanceof ErroTimeout) {
+      return { ok: false, motivo: "timeout", detalhe: `sem resposta em ${timeoutMs} ms` };
+    }
+    return { ok: false, motivo: "provedor_indisponivel", detalhe: erro instanceof Error ? erro.message : String(erro) };
+  }
+}
+
 // Pede a classificação à IA e confere se o que voltou é utilizável.
-// Etapa 5: qualquer problema vira "falha" e o ticket vai para classificação manual.
-// A etapa 6 melhora isso (limpeza do texto e nova tentativa) e a 7 trata a API fora do ar.
+//  1. limpa o texto e valida o JSON (validar-resposta.ts);
+//  2. se a resposta for inválida, pede de novo mostrando à IA o que veio e o que estava errado,
+//     até "maxRetentativas" vezes;
+//  3. se continuar inválida, devolve a falha com a última resposta bruta, para guardar no ticket.
 export async function classificarMensagem(
   provider: AiProvider,
   mensagem: string,
-  timeoutMs: number,
+  { timeoutMs, maxRetentativas }: OpcoesClassificacao,
 ): Promise<ResultadoClassificacao> {
-  const controle = new AbortController();
+  const totalChamadas = 1 + Math.max(0, maxRetentativas);
+  let correcao: Correcao | undefined;
+  let ultimaBruta: string | null = null;
+  let ultimaFalha: { motivo: "json_invalido" | "contrato_invalido"; detalhe: string } = {
+    motivo: "json_invalido",
+    detalhe: "a IA não respondeu",
+  };
 
-  let bruto: string;
-  try {
-    bruto = await comTimeout(provider.classificar(mensagem, { signal: controle.signal }), timeoutMs, () => controle.abort());
-  } catch (erro) {
-    if (erro instanceof ErroTimeout) return { ok: false, motivo: "timeout", detalhe: erro.message };
-    return { ok: false, motivo: "provedor_indisponivel", detalhe: erro instanceof Error ? erro.message : String(erro) };
+  for (let tentativa = 1; tentativa <= totalChamadas; tentativa++) {
+    const chamada = await chamarIa(provider, mensagem, { tentativa, correcao }, timeoutMs);
+    if (!chamada.ok) {
+      return { ok: false, motivo: chamada.motivo, detalhe: chamada.detalhe, tentativas: tentativa, respostaBruta: ultimaBruta };
+    }
+
+    ultimaBruta = chamada.bruto;
+    const analise = analisarResposta(chamada.bruto);
+    if (analise.ok) {
+      return { ok: true, classificacao: analise.classificacao, tentativas: tentativa, recuperada: analise.recuperada || tentativa > 1 };
+    }
+
+    ultimaFalha = { motivo: analise.motivo, detalhe: analise.detalhe };
+    correcao = { respostaAnterior: chamada.bruto, erro: analise.detalhe };
   }
 
-  let json: unknown;
-  try {
-    json = JSON.parse(bruto);
-  } catch {
-    return { ok: false, motivo: "json_invalido", detalhe: "a resposta da IA não é um JSON válido" };
-  }
-
-  const validacao = classificacaoSchema.safeParse(json);
-  if (!validacao.success) {
-    const detalhe = validacao.error.issues.map((p) => `${p.path.join(".") || "raiz"}: ${p.message}`).join("; ");
-    return { ok: false, motivo: "contrato_invalido", detalhe };
-  }
-  return { ok: true, classificacao: validacao.data };
+  return { ok: false, ...ultimaFalha, tentativas: totalChamadas, respostaBruta: ultimaBruta };
 }

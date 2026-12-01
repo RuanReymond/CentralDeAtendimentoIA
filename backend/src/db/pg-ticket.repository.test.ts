@@ -71,12 +71,11 @@ describe.skipIf(!url)("PgTicketRepository (PostgreSQL real)", () => {
 
   it("aplicarClassificacao grava os campos da IA e muda o status", async () => {
     const criado = await repo.criar({ mensagem: "Fui cobrado duas vezes" });
-    const atualizado = await repo.aplicarClassificacao(criado.id, {
-      categoria: "financeiro",
-      prioridade: "urgente",
-      assunto: "Cobrança duplicada",
-      respostaSugerida: "Vamos verificar.",
-    });
+    const atualizado = await repo.aplicarClassificacao(
+      criado.id,
+      { categoria: "financeiro", prioridade: "urgente", assunto: "Cobrança duplicada", respostaSugerida: "Vamos verificar." },
+      2,
+    );
     expect(atualizado).toMatchObject({
       id: criado.id,
       categoria: "financeiro",
@@ -84,6 +83,9 @@ describe.skipIf(!url)("PgTicketRepository (PostgreSQL real)", () => {
       assunto: "Cobrança duplicada",
       respostaSugerida: "Vamos verificar.",
       status: "aguardando_revisao",
+      tentativasIa: 2,
+      erroIa: null,
+      respostaBrutaIa: null,
     });
     expect((await repo.buscarPorId(criado.id))?.categoria).toBe("financeiro");
   });
@@ -95,7 +97,42 @@ describe.skipIf(!url)("PgTicketRepository (PostgreSQL real)", () => {
 
     expect(await repo.atualizarStatus(999999, "respondido")).toBeUndefined();
     expect(
-      await repo.aplicarClassificacao(999999, { categoria: "outros", prioridade: "baixa", assunto: "abc", respostaSugerida: "x" }),
+      await repo.aplicarClassificacao(999999, { categoria: "outros", prioridade: "baixa", assunto: "abc", respostaSugerida: "x" }, 1),
     ).toBeUndefined();
+    expect(await repo.enviarParaClassificacaoManual(999999, { erro: "x", respostaBruta: null, tentativas: 1 })).toBeUndefined();
+  });
+
+  it("enviarParaClassificacaoManual guarda o motivo, a resposta bruta e as tentativas", async () => {
+    const criado = await repo.criar({ mensagem: "ticket com falha" });
+    const atualizado = await repo.enviarParaClassificacaoManual(criado.id, {
+      erro: "json_invalido: a resposta não é um JSON válido",
+      respostaBruta: '{"categoria": "finan',
+      tentativas: 3,
+    });
+    expect(atualizado).toMatchObject({
+      status: "classificacao_manual",
+      categoria: null,
+      tentativasIa: 3,
+      erroIa: "json_invalido: a resposta não é um JSON válido",
+      respostaBrutaIa: '{"categoria": "finan',
+    });
+    expect((await repo.buscarPorId(criado.id))?.respostaBrutaIa).toBe('{"categoria": "finan');
+  });
+
+  it("uma classificação bem-sucedida limpa o erro e a resposta bruta de uma falha anterior", async () => {
+    const criado = await repo.criar({ mensagem: "falhou e depois foi classificado" });
+    await repo.enviarParaClassificacaoManual(criado.id, { erro: "timeout", respostaBruta: "lixo", tentativas: 1 });
+    const depois = await repo.aplicarClassificacao(
+      criado.id,
+      { categoria: "outros", prioridade: "baixa", assunto: "Assunto", respostaSugerida: "Resposta" },
+      1,
+    );
+    expect(depois).toMatchObject({ status: "aguardando_revisao", erroIa: null, respostaBrutaIa: null });
+  });
+
+  it("aplica a migração 002 uma única vez e novos tickets começam com 0 tentativas", async () => {
+    const { rows } = await pool.query<{ nome: string }>("SELECT nome FROM _migracoes ORDER BY nome");
+    expect(rows.map((r) => r.nome)).toEqual(["001_inicial.sql", "002_resposta_bruta_ia.sql"]);
+    expect((await repo.criar({ mensagem: "novo" })).tentativasIa).toBe(0);
   });
 });

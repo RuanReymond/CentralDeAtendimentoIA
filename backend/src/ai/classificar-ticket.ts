@@ -1,25 +1,47 @@
 import type { TicketRepository } from "../tickets/ticket.repository";
 import type { Ticket } from "../tickets/ticket.types";
 import type { AiProvider } from "./ai.provider";
-import { classificarMensagem } from "./classificador";
+import { classificarMensagem, type OpcoesClassificacao } from "./classificador";
 
-// Classifica um ticket já salvo. Sucesso: grava categoria, prioridade, assunto e resposta sugerida.
-// Falha: o ticket continua salvo e vai para "classificacao_manual" (um humano resolve).
+const LIMITE_RESPOSTA_BRUTA = 4000; // caracteres guardados no banco
+
+// O PostgreSQL não aceita o caractere nulo (\u0000) em texto, e uma IA com defeito pode devolver lixo.
+function prepararBruta(texto: string | null): string | null {
+  return texto === null ? null : texto.replace(/\u0000/g, "").slice(0, LIMITE_RESPOSTA_BRUTA);
+}
+
+// Classifica um ticket já salvo.
+//  - Sucesso: grava categoria, prioridade, assunto e resposta sugerida (e quantas chamadas foram precisas).
+//  - Falha: o ticket continua salvo e vai para "classificacao_manual", com o motivo e a última
+//    resposta bruta da IA guardados, para um humano resolver e para investigar o problema depois.
 export async function classificarTicket(
   repo: TicketRepository,
   provider: AiProvider,
   ticket: Ticket,
-  timeoutMs: number,
+  opcoes: OpcoesClassificacao,
 ): Promise<void> {
-  const resultado = await classificarMensagem(provider, ticket.mensagem, timeoutMs);
+  const resultado = await classificarMensagem(provider, ticket.mensagem, opcoes);
 
   if (resultado.ok) {
     const { categoria, prioridade } = resultado.classificacao;
-    await repo.aplicarClassificacao(ticket.id, resultado.classificacao);
-    console.log(`Ticket #${ticket.id} classificado: ${categoria} / ${prioridade}`);
+    await repo.aplicarClassificacao(ticket.id, resultado.classificacao, resultado.tentativas);
+    const nota =
+      resultado.tentativas > 1
+        ? ` (acertou na tentativa ${resultado.tentativas})`
+        : resultado.recuperada
+          ? " (resposta corrigida automaticamente)"
+          : "";
+    console.log(`Ticket #${ticket.id} classificado: ${categoria} / ${prioridade}${nota}`);
     return;
   }
 
-  console.warn(`Ticket #${ticket.id} enviado para classificação manual (${resultado.motivo}): ${resultado.detalhe}`);
-  await repo.atualizarStatus(ticket.id, "classificacao_manual");
+  await repo.enviarParaClassificacaoManual(ticket.id, {
+    erro: `${resultado.motivo}: ${resultado.detalhe}`,
+    respostaBruta: prepararBruta(resultado.respostaBruta),
+    tentativas: resultado.tentativas,
+  });
+  console.warn(
+    `Ticket #${ticket.id} enviado para classificação manual após ${resultado.tentativas} ` +
+      `${resultado.tentativas === 1 ? "chamada" : "chamadas"} (${resultado.motivo}): ${resultado.detalhe}`,
+  );
 }

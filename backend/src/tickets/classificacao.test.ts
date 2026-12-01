@@ -11,8 +11,9 @@ beforeEach(() => {
   vi.spyOn(console, "log").mockImplementation(() => {});
   vi.spyOn(console, "warn").mockImplementation(() => {});
   app = createApp(new InMemoryTicketRepository(), {
-    provider: new MockProvider({ latenciaMs: 40 }),
+    provider: new MockProvider({ latenciaMs: 30 }),
     timeoutMs: 150,
+    maxRetentativas: 2,
   });
 });
 
@@ -20,7 +21,7 @@ afterEach(() => vi.restoreAllMocks());
 
 // A classificação roda em segundo plano: espera o ticket sair do status "recebido".
 async function aguardarClassificacao(id: number): Promise<Ticket> {
-  for (let i = 0; i < 40; i++) {
+  for (let i = 0; i < 80; i++) {
     const { body } = await request(app).get(`/tickets/${id}`);
     if (body.status !== "recebido") return body;
     await new Promise((r) => setTimeout(r, 25));
@@ -28,53 +29,75 @@ async function aguardarClassificacao(id: number): Promise<Ticket> {
   throw new Error("o ticket não saiu do status 'recebido'");
 }
 
+const enviar = async (mensagem: string) => (await request(app).post("/tickets").send({ mensagem })).body as Ticket;
+
 describe("classificação automática dos tickets", () => {
   it("responde na hora com 'recebido' e depois o ticket é classificado", async () => {
     const res = await request(app).post("/tickets").send({ mensagem: "Fui cobrado duas vezes no cartão" });
     expect(res.status).toBe(201);
-    expect(res.body).toMatchObject({ status: "recebido", categoria: null });
+    expect(res.body).toMatchObject({ status: "recebido", categoria: null, tentativasIa: 0 });
 
     const ticket = await aguardarClassificacao(res.body.id);
     expect(ticket).toMatchObject({
       status: "aguardando_revisao",
       categoria: "financeiro",
       prioridade: "urgente",
+      tentativasIa: 1,
+      erroIa: null,
+      respostaBrutaIa: null,
     });
     expect(ticket.respostaSugerida).toBeTruthy();
-    expect(ticket.assunto).toBe("Fui cobrado duas vezes no cartão");
+  });
+
+  it.each(["markdown", "texto_extra", "valores_formatados"])(
+    "resposta com defeito de formato '%s' é consertada pela limpeza, sem nova chamada",
+    async (modo) => {
+      const ticket = await aguardarClassificacao((await enviar(`Meu pedido atrasou [falha:${modo}]`)).id);
+      expect(ticket).toMatchObject({ status: "aguardando_revisao", categoria: "entrega", tentativasIa: 1 });
+    },
+  );
+});
+
+describe("resposta inválida da IA", () => {
+  it("IA que erra uma vez e acerta na retentativa: classificado, com 2 tentativas registradas", async () => {
+    const ticket = await aguardarClassificacao((await enviar("Meu pedido atrasou [falha:json_quebrado:1]")).id);
+    expect(ticket).toMatchObject({ status: "aguardando_revisao", categoria: "entrega", tentativasIa: 2, erroIa: null });
   });
 
   it.each([
-    "json_quebrado",
-    "campo_faltando",
-    "categoria_inventada",
-    "prioridade_invalida",
-    "resposta_vazia",
-    "markdown",
-    "timeout",
-    "indisponivel",
-  ])("falha '%s': o ticket não se perde e vai para classificação manual", async (modo) => {
+    ["json_quebrado", "json_invalido"],
+    ["campo_faltando", "contrato_invalido"],
+    ["categoria_inventada", "contrato_invalido"],
+    ["prioridade_invalida", "contrato_invalido"],
+    ["resposta_vazia", "json_invalido"],
+  ])("falha persistente '%s': 3 chamadas, classificação manual, motivo e resposta bruta guardados", async (modo, motivo) => {
     const mensagem = `Meu pedido atrasou [falha:${modo}]`;
-    const res = await request(app).post("/tickets").send({ mensagem });
-    expect(res.status).toBe(201);
+    const ticket = await aguardarClassificacao((await enviar(mensagem)).id);
 
-    const ticket = await aguardarClassificacao(res.body.id);
-    expect(ticket).toMatchObject({
-      status: "classificacao_manual",
-      categoria: null,
-      prioridade: null,
-      mensagem,
-    });
+    expect(ticket).toMatchObject({ status: "classificacao_manual", categoria: null, prioridade: null, tentativasIa: 3, mensagem });
+    expect(ticket.erroIa).toContain(motivo);
+    if (modo === "resposta_vazia") expect(ticket.respostaBrutaIa).toBe("");
+    else expect(ticket.respostaBrutaIa).toBeTruthy();
+  });
+
+  it("campo faltando: o motivo guardado cita o campo", async () => {
+    const ticket = await aguardarClassificacao((await enviar("Teste [falha:campo_faltando]")).id);
+    expect(ticket.erroIa).toContain("respostaSugerida");
+  });
+});
+
+describe("falhas de comunicação (a etapa 7 vai tratar melhor)", () => {
+  it.each(["timeout", "indisponivel"])("'%s': uma única chamada, classificação manual, sem resposta bruta", async (modo) => {
+    const ticket = await aguardarClassificacao((await enviar(`Meu pedido atrasou [falha:${modo}]`)).id);
+    expect(ticket).toMatchObject({ status: "classificacao_manual", tentativasIa: 1, respostaBrutaIa: null });
+    expect(ticket.erroIa).toContain(modo === "timeout" ? "timeout" : "provedor_indisponivel");
   });
 
   it("uma falha não afeta os outros tickets", async () => {
-    const ruim = await request(app).post("/tickets").send({ mensagem: "teste [falha:json_quebrado]" });
-    const bom = await request(app).post("/tickets").send({ mensagem: "Preciso da segunda via do boleto" });
+    const ruim = await enviar("teste [falha:json_quebrado]");
+    const bom = await enviar("Preciso da segunda via do boleto");
 
-    expect((await aguardarClassificacao(ruim.body.id)).status).toBe("classificacao_manual");
-    expect(await aguardarClassificacao(bom.body.id)).toMatchObject({
-      status: "aguardando_revisao",
-      categoria: "financeiro",
-    });
+    expect((await aguardarClassificacao(ruim.id)).status).toBe("classificacao_manual");
+    expect(await aguardarClassificacao(bom.id)).toMatchObject({ status: "aguardando_revisao", categoria: "financeiro" });
   });
 });

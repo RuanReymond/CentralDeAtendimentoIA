@@ -24,6 +24,9 @@ export interface Ticket {
   respostaSugerida: string | null;
   status: StatusTicket;
   criadoEm: string; // ISO 8601
+  tentativasIa: number; // quantas vezes a IA foi chamada para este ticket
+  erroIa: string | null; // por que a classificação automática falhou
+  respostaBrutaIa: string | null; // última resposta recebida da IA (só guardada quando falha)
 }
 
 export interface NovoTicket {
@@ -36,4 +39,11 @@ export interface DadosClassificacao {
   prioridade: Prioridade;
   assunto: string;
   respostaSugerida: string;
+}
+
+// O que se guarda quando a IA não consegue classificar e o ticket vai para classificação manual.
+export interface FalhaClassificacao {
+  erro: string;
+  respostaBruta: string | null;
+  tentativas: number;
 }

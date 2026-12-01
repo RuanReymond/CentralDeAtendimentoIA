@@ -11,6 +11,7 @@ import type { Ticket } from "./tickets/ticket.types";
 export interface OpcoesIa {
   provider: AiProvider;
   timeoutMs: number;
+  maxRetentativas: number;
 }
 
 // Fábrica do app: facilita os testes (cada teste cria um app com repositório novo).
@@ -26,7 +27,7 @@ export function createApp(repo: TicketRepository = new InMemoryTicketRepository(
   });
 
   const classificar = ia
-    ? (ticket: Ticket) => classificarTicket(repo, ia.provider, ticket, ia.timeoutMs)
+    ? (ticket: Ticket) => classificarTicket(repo, ia.provider, ticket, { timeoutMs: ia.timeoutMs, maxRetentativas: ia.maxRetentativas })
     : undefined;
   app.use("/tickets", criarTicketRouter(repo, classificar));
 

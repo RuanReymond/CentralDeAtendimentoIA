@@ -14,9 +14,15 @@ console.log(
 );
 
 const provider = criarProvider();
-console.log(`IA: provedor "${provider.nome}" (tempo limite de ${config.ia.timeoutMs} ms)`);
+console.log(
+  `IA: provedor "${provider.nome}" (tempo limite de ${config.ia.timeoutMs} ms, até ${config.ia.maxRetentativas} retentativas)`,
+);
 
-const app = createApp(repo, { provider, timeoutMs: config.ia.timeoutMs });
+const app = createApp(repo, {
+  provider,
+  timeoutMs: config.ia.timeoutMs,
+  maxRetentativas: config.ia.maxRetentativas,
+});
 const servidor = app.listen(config.port, () => {
   console.log(`API rodando em http://localhost:${config.port}`);
 });

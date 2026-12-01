@@ -8,6 +8,7 @@ export const MODOS_MOCK = [
   "campo_faltando",
   "categoria_inventada",
   "prioridade_invalida",
+  "valores_formatados",
   "resposta_vazia",
   "markdown",
   "texto_extra",
@@ -79,14 +80,20 @@ export function classificarPorPalavras(mensagem: string): DadosClassificacao {
 
 // ---------- falhas sob demanda ----------
 // Escrever [falha:nome_do_modo] em qualquer ponto da mensagem força aquele comportamento
-// só nessa chamada. Útil para demonstrar cada falha pelo chat sem reiniciar o servidor.
-const MARCADOR = /\[falha:([a-z_]+)\]/i;
+// em todas as chamadas daquele ticket. Com um número ([falha:nome_do_modo:1]) a IA erra só nas
+// N primeiras chamadas e acerta depois: é assim que se demonstra a retentativa funcionando.
+// Útil para mostrar cada falha pelo chat sem reiniciar o servidor.
+const MARCADOR = /\[falha:([a-z_]+)(?::(\d+))?\]/i;
 
-function extrairModo(mensagem: string): { texto: string; modo?: ModoMock } {
+function extrairModo(mensagem: string): { texto: string; modo?: ModoMock; falhasAte?: number } {
   const achou = MARCADOR.exec(mensagem);
   if (!achou) return { texto: mensagem };
   const nome = achou[1].toLowerCase();
-  return { texto: mensagem.replace(MARCADOR, "").trim(), modo: ehModoMock(nome) ? nome : undefined };
+  return {
+    texto: mensagem.replace(MARCADOR, "").trim(),
+    modo: ehModoMock(nome) ? nome : undefined,
+    falhasAte: achou[2] === undefined ? undefined : Number(achou[2]),
+  };
 }
 
 function esperar(ms: number, signal?: AbortSignal): Promise<void> {
@@ -126,8 +133,11 @@ export class MockProvider implements AiProvider {
   }
 
   async classificar(mensagem: string, opcoes: OpcoesChamada = {}): Promise<string> {
-    const { texto, modo: modoDaMensagem } = extrairModo(mensagem);
+    const tentativa = opcoes.tentativa ?? 1;
+    const { texto, modo: modoDaMensagem, falhasAte } = extrairModo(mensagem);
     let modo = modoDaMensagem ?? this.modo;
+    // [falha:modo:N]: depois de N chamadas com defeito, a IA "aprende" e responde certo.
+    if (modoDaMensagem && falhasAte !== undefined && tentativa > falhasAte) modo = "normal";
     if (modo === "instavel") modo = this.sortearModo();
 
     if (this.latenciaMs > 0) await esperar(this.latenciaMs, opcoes.signal);
@@ -148,6 +158,11 @@ export class MockProvider implements AiProvider {
         return JSON.stringify({ ...dados, categoria: "rh" });
       case "prioridade_invalida":
         return JSON.stringify({ ...dados, prioridade: "Crítica" });
+      case "valores_formatados": {
+        // Valores certos, mas escritos de outro jeito: a normalização conserta sem nova chamada.
+        const prioridade = dados.prioridade === "media" ? "Média" : dados.prioridade[0].toUpperCase() + dados.prioridade.slice(1);
+        return JSON.stringify({ ...dados, categoria: dados.categoria.toUpperCase(), prioridade });
+      }
       case "resposta_vazia":
         return "";
       case "markdown":

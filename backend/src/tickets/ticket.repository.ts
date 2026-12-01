@@ -1,4 +1,4 @@
-import type { DadosClassificacao, NovoTicket, StatusTicket, Ticket } from "./ticket.types";
+import type { DadosClassificacao, FalhaClassificacao, NovoTicket, StatusTicket, Ticket } from "./ticket.types";
 
 // Interface única de acesso aos dados: existe uma versão em memória (testes e uso sem banco)
 // e uma versão PostgreSQL (src/db/pg-ticket.repository.ts).
@@ -6,8 +6,10 @@ export interface TicketRepository {
   criar(dados: NovoTicket): Promise<Ticket>;
   listar(): Promise<Ticket[]>;
   buscarPorId(id: number): Promise<Ticket | undefined>;
-  // Grava o resultado da IA e muda o status para "aguardando_revisao".
-  aplicarClassificacao(id: number, dados: DadosClassificacao): Promise<Ticket | undefined>;
+  // Grava o resultado da IA, muda o status para "aguardando_revisao" e registra quantas chamadas foram necessárias.
+  aplicarClassificacao(id: number, dados: DadosClassificacao, tentativas: number): Promise<Ticket | undefined>;
+  // A IA não conseguiu: o ticket vai para "classificacao_manual" com o motivo e a resposta bruta guardados.
+  enviarParaClassificacaoManual(id: number, falha: FalhaClassificacao): Promise<Ticket | undefined>;
   atualizarStatus(id: number, status: StatusTicket): Promise<Ticket | undefined>;
 }
 
@@ -26,6 +28,9 @@ export class InMemoryTicketRepository implements TicketRepository {
       respostaSugerida: null,
       status: "recebido",
       criadoEm: new Date().toISOString(),
+      tentativasIa: 0,
+      erroIa: null,
+      respostaBrutaIa: null,
     };
     this.tickets.push(ticket);
     return { ...ticket };
@@ -40,8 +45,23 @@ export class InMemoryTicketRepository implements TicketRepository {
     return ticket ? { ...ticket } : undefined;
   }
 
-  async aplicarClassificacao(id: number, dados: DadosClassificacao): Promise<Ticket | undefined> {
-    return this.alterar(id, { ...dados, status: "aguardando_revisao" });
+  async aplicarClassificacao(id: number, dados: DadosClassificacao, tentativas: number): Promise<Ticket | undefined> {
+    return this.alterar(id, {
+      ...dados,
+      status: "aguardando_revisao",
+      tentativasIa: tentativas,
+      erroIa: null,
+      respostaBrutaIa: null,
+    });
+  }
+
+  async enviarParaClassificacaoManual(id: number, falha: FalhaClassificacao): Promise<Ticket | undefined> {
+    return this.alterar(id, {
+      status: "classificacao_manual",
+      tentativasIa: falha.tentativas,
+      erroIa: falha.erro,
+      respostaBrutaIa: falha.respostaBruta,
+    });
   }
 
   async atualizarStatus(id: number, status: StatusTicket): Promise<Ticket | undefined> {

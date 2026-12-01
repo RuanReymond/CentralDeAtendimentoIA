@@ -101,3 +101,11 @@ tr.detalhe td { background: #F7F9FB; }
 .barra .segmento.pendente { background: repeating-linear-gradient(45deg, #C9D0D7 0 6px, #E3E7EB 6px 12px); }
 .legenda .ponto.pendente, .cat .ponto.pendente { background: repeating-linear-gradient(45deg, #9AA5B1 0 3px, #D5DBE1 3px 6px); }
 .prio.indefinida { color: var(--tinta-suave); font-weight: 400; font-style: italic; }
+
+/* Etapa 6: detalhes da falha da IA */
+.detalhe .nota { display: block; margin-top: .3rem; color: var(--tinta-suave); }
+.detalhe pre {
+  margin: 0; padding: .5rem .6rem; max-height: 9rem; overflow: auto;
+  white-space: pre-wrap; overflow-wrap: anywhere; font-size: .82rem;
+  background: var(--superficie); border: 1px solid var(--linha); border-radius: 6px;
+}

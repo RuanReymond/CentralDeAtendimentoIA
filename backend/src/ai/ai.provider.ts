@@ -1,6 +1,16 @@
+// Quando a resposta anterior da IA foi inválida, o sistema devolve a ela o que veio e o que estava errado.
+export interface Correcao {
+  respostaAnterior: string;
+  erro: string;
+}
+
 export interface OpcoesChamada {
   // Permite cancelar a chamada (usado quando estoura o tempo limite).
   signal?: AbortSignal;
+  // Número da chamada para este ticket: 1 = primeira vez, 2 = primeira retentativa...
+  tentativa?: number;
+  // Presente nas retentativas: o provedor monta o pedido de correção a partir disto.
+  correcao?: Correcao;
 }
 
 // Qualquer IA (simulada, Gemini...) implementa esta interface. O resto do sistema só conhece ela.

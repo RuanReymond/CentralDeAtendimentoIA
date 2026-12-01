@@ -134,7 +134,16 @@ function renderTabela(filtrados) {
     const grade = criar("div", "detalhe-grade");
     const a = criar("div"); a.append(criar("h2", "", "Mensagem do cliente"), criar("p", "", t.mensagem));
     const b = criar("div"); b.append(criar("h2", "", "Resposta sugerida"), criar("p", "", t.respostaSugerida || "Ainda não disponível."));
+    if (t.tentativasIa > 1 && !t.erroIa) b.append(criar("small", "nota", `A IA acertou na tentativa ${t.tentativasIa}.`));
     grade.append(a, b);
+
+    // Quando a IA falhou, mostra por quê e o que ela respondeu (para investigar ou resolver na mão).
+    if (t.erroIa) {
+      const plural = t.tentativasIa === 1 ? "chamada" : "chamadas";
+      const c = criar("div"); c.append(criar("h2", "", `Motivo da falha (${t.tentativasIa} ${plural} à IA)`), criar("p", "", t.erroIa));
+      const d = criar("div"); d.append(criar("h2", "", "Última resposta bruta da IA"), criar("pre", "", t.respostaBrutaIa || "(a IA não chegou a responder)"));
+      grade.append(c, d);
+    }
     td.appendChild(grade);
     detalhe.appendChild(td);
 

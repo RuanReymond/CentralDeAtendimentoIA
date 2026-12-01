@@ -70,6 +70,30 @@ describe("MockProvider", () => {
     expect(normal.assunto).toBe(MENSAGEM);
   });
 
+  it("valores_formatados devolve JSON válido com os valores escritos de outro jeito", async () => {
+    const json = JSON.parse(await mock("valores_formatados").classificar("Dúvida sobre o plano"));
+    expect(json).toMatchObject({ categoria: "COMERCIAL", prioridade: "Baixa" });
+    expect(classificacaoSchema.safeParse(json).success).toBe(false); // só passa depois da normalização
+  });
+
+  it("[falha:modo:N] erra nas N primeiras chamadas e acerta depois", async () => {
+    const provider = mock("normal");
+    const mensagem = `${MENSAGEM} [falha:campo_faltando:2]`;
+
+    for (const tentativa of [1, 2]) {
+      const json = JSON.parse(await provider.classificar(mensagem, { tentativa }));
+      expect(classificacaoSchema.safeParse(json).success).toBe(false);
+    }
+    const certo = JSON.parse(await provider.classificar(mensagem, { tentativa: 3 }));
+    expect(classificacaoSchema.safeParse(certo).success).toBe(true);
+  });
+
+  it("[falha:modo] sem número erra em todas as chamadas", async () => {
+    const provider = mock("normal");
+    const bruto = await provider.classificar(`${MENSAGEM} [falha:json_quebrado]`, { tentativa: 5 });
+    expect(() => JSON.parse(bruto)).toThrow();
+  });
+
   it("modo instavel: na maior parte responde bem, às vezes sorteia uma falha", async () => {
     const sorteios = [0.9, 0.1, 0]; // 1ª chamada: normal. 2ª: falha, e o 0 escolhe a primeira falha (json_quebrado)
     const provider = new MockProvider({ modo: "instavel", latenciaMs: 0, aleatorio: () => sorteios.shift() ?? 0.9 });

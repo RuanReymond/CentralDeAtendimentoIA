@@ -1,22 +1,15 @@
 import cors from "cors";
 import express from "express";
-import { type AiProvider } from "./ai/ai.provider";
-import { classificarTicket } from "./ai/classificar-ticket";
+import { criarIaRouter } from "./ai/ia.routes";
+import type { ServicoIa } from "./ai/servico-ia";
 import { config } from "./config";
 import { rotaNaoEncontrada, tratarErros } from "./middlewares/error-handler";
 import { InMemoryTicketRepository, type TicketRepository } from "./tickets/ticket.repository";
 import { criarTicketRouter } from "./tickets/ticket.routes";
-import type { Ticket } from "./tickets/ticket.types";
-
-export interface OpcoesIa {
-  provider: AiProvider;
-  timeoutMs: number;
-  maxRetentativas: number;
-}
 
 // Fábrica do app: facilita os testes (cada teste cria um app com repositório novo).
-// Sem "ia", os tickets só são salvos (sem classificação automática).
-export function createApp(repo: TicketRepository = new InMemoryTicketRepository(), ia?: OpcoesIa) {
+// Sem "servicoIa", os tickets só são salvos (sem classificação automática).
+export function createApp(repo: TicketRepository = new InMemoryTicketRepository(), servicoIa?: ServicoIa) {
   const app = express();
 
   app.use(cors({ origin: config.corsOrigins }));
@@ -26,10 +19,8 @@ export function createApp(repo: TicketRepository = new InMemoryTicketRepository(
     res.json({ status: "ok" });
   });
 
-  const classificar = ia
-    ? (ticket: Ticket) => classificarTicket(repo, ia.provider, ticket, { timeoutMs: ia.timeoutMs, maxRetentativas: ia.maxRetentativas })
-    : undefined;
-  app.use("/tickets", criarTicketRouter(repo, classificar));
+  app.use("/tickets", criarTicketRouter(repo, servicoIa?.classificar));
+  if (servicoIa) app.use("/ia", criarIaRouter(servicoIa));
 
   app.use(rotaNaoEncontrada);
   app.use(tratarErros);

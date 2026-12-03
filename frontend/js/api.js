@@ -42,6 +42,24 @@ function lerTickets() {
   return requisicao("/tickets");
 }
 
+// Situação da IA: circuit breaker e fila de tickets esperando.
+function lerStatusIa() {
+  return requisicao("/ia/status");
+}
+
+// Só funcionam com o provedor de IA simulado (o backend recusa nos demais).
+function simularQueda(segundos) {
+  return requisicao("/ia/simulacao/queda", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ segundos })
+  });
+}
+
+function restaurarIa() {
+  return requisicao("/ia/simulacao/queda", { method: "DELETE" });
+}
+
 function criarTicket(mensagem) {
   return requisicao("/tickets", {
     method: "POST",

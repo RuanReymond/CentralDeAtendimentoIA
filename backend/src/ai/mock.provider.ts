@@ -124,12 +124,30 @@ export class MockProvider implements AiProvider {
   private readonly latenciaMs: number;
   private readonly chanceFalha: number;
   private readonly aleatorio: () => number;
+  // Queda simulada: enquanto durar, TODAS as chamadas falham, não importa o modo nem a mensagem.
+  // É assim que se imita uma API que sai do ar e volta (ao contrário do modo "indisponivel",
+  // que é fixo, e do marcador [falha:...], que vale para uma mensagem só).
+  private quedaAteMs: number | null = null;
+  private quedaTipo: "indisponivel" | "timeout" = "indisponivel";
 
   constructor(opcoes: OpcoesMock = {}) {
     this.modo = opcoes.modo ?? "normal";
     this.latenciaMs = opcoes.latenciaMs ?? 300;
     this.chanceFalha = opcoes.chanceFalha ?? 0.3;
     this.aleatorio = opcoes.aleatorio ?? Math.random;
+  }
+
+  derrubar(duracaoMs: number, tipo: "indisponivel" | "timeout" = "indisponivel"): void {
+    this.quedaAteMs = Date.now() + duracaoMs;
+    this.quedaTipo = tipo;
+  }
+
+  restaurar(): void {
+    this.quedaAteMs = null;
+  }
+
+  get quedaRestanteMs(): number {
+    return this.quedaAteMs === null ? 0 : Math.max(0, this.quedaAteMs - Date.now());
   }
 
   async classificar(mensagem: string, opcoes: OpcoesChamada = {}): Promise<string> {
@@ -139,6 +157,7 @@ export class MockProvider implements AiProvider {
     // [falha:modo:N]: depois de N chamadas com defeito, a IA "aprende" e responde certo.
     if (modoDaMensagem && falhasAte !== undefined && tentativa > falhasAte) modo = "normal";
     if (modo === "instavel") modo = this.sortearModo();
+    if (this.quedaRestanteMs > 0) modo = this.quedaTipo;
 
     if (this.latenciaMs > 0) await esperar(this.latenciaMs, opcoes.signal);
 

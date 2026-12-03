@@ -130,9 +130,84 @@ describe.skipIf(!url)("PgTicketRepository (PostgreSQL real)", () => {
     expect(depois).toMatchObject({ status: "aguardando_revisao", erroIa: null, respostaBrutaIa: null });
   });
 
-  it("aplica a migração 002 uma única vez e novos tickets começam com 0 tentativas", async () => {
+  it("aplica as migrações uma única vez e novos tickets começam com 0 tentativas", async () => {
     const { rows } = await pool.query<{ nome: string }>("SELECT nome FROM _migracoes ORDER BY nome");
-    expect(rows.map((r) => r.nome)).toEqual(["001_inicial.sql", "002_resposta_bruta_ia.sql"]);
+    expect(rows.map((r) => r.nome)).toEqual(["001_inicial.sql", "002_resposta_bruta_ia.sql", "003_fila_ia.sql"]);
     expect((await repo.criar({ mensagem: "novo" })).tentativasIa).toBe(0);
+  });
+
+  it("enviarParaFila coloca o ticket em 'aguardando_ia' e soma as chamadas feitas à IA", async () => {
+    const criado = await repo.criar({ mensagem: "IA fora do ar" });
+    const quando = new Date(Date.now() + 5000);
+    const naFila = await repo.enviarParaFila(criado.id, { erro: "provedor_indisponivel: 503", chamadas: 2, tentativasFila: 1, proximaTentativaEm: quando });
+    expect(naFila).toMatchObject({
+      status: "aguardando_ia",
+      categoria: null,
+      tentativasIa: 2,
+      tentativasFila: 1,
+      erroIa: "provedor_indisponivel: 503",
+      proximaTentativaEm: quando.toISOString(),
+    });
+
+    const outraVez = await repo.enviarParaFila(criado.id, { erro: "timeout: x", chamadas: 1, tentativasFila: 2, proximaTentativaEm: quando });
+    expect(outraVez).toMatchObject({ tentativasIa: 3, tentativasFila: 2 });
+    expect(await repo.enviarParaFila(999999, { erro: "x", chamadas: 1, tentativasFila: 1, proximaTentativaEm: quando })).toBeUndefined();
+  });
+
+  it("classificar um ticket da fila limpa a espera e mantém o histórico de tentativas", async () => {
+    const criado = await repo.criar({ mensagem: "vai esperar e depois ser classificado" });
+    await repo.enviarParaFila(criado.id, { erro: "timeout: x", chamadas: 2, tentativasFila: 1, proximaTentativaEm: new Date() });
+    const depois = await repo.aplicarClassificacao(criado.id, { categoria: "entrega", prioridade: "alta", assunto: "Pedido", respostaSugerida: "Ok" }, 1);
+    expect(depois).toMatchObject({ status: "aguardando_revisao", erroIa: null, proximaTentativaEm: null, tentativasIa: 3, tentativasFila: 1 });
+  });
+
+  it("listarParaProcessar devolve só o que já pode ser tentado, do mais antigo para o mais novo", async () => {
+    const agora = new Date();
+    const passado1 = new Date(agora.getTime() - 3000);
+    const passado2 = new Date(agora.getTime() - 1000);
+    const futuro = new Date(agora.getTime() + 60_000);
+
+    const a = await repo.criar({ mensagem: "fila: pronto, mais novo" });
+    const b = await repo.criar({ mensagem: "fila: pronto, mais antigo" });
+    const c = await repo.criar({ mensagem: "fila: ainda não é hora" });
+    const d = await repo.criar({ mensagem: "classificado: não entra" });
+    await repo.enviarParaFila(a.id, { erro: "x", chamadas: 1, tentativasFila: 1, proximaTentativaEm: passado2 });
+    await repo.enviarParaFila(b.id, { erro: "x", chamadas: 1, tentativasFila: 1, proximaTentativaEm: passado1 });
+    await repo.enviarParaFila(c.id, { erro: "x", chamadas: 1, tentativasFila: 1, proximaTentativaEm: futuro });
+    await repo.aplicarClassificacao(d.id, { categoria: "outros", prioridade: "baixa", assunto: "abc", respostaSugerida: "x" }, 1);
+
+    // "recebidoAntesDe" no passado distante: nenhum ticket 'recebido' é considerado esquecido
+    const prontos = await repo.listarParaProcessar(agora, new Date(0), 50);
+    const ids = prontos.map((t) => t.id);
+    expect(ids).toContain(a.id);
+    expect(ids).toContain(b.id);
+    expect(ids).not.toContain(c.id);
+    expect(ids).not.toContain(d.id);
+    expect(ids.indexOf(b.id)).toBeLessThan(ids.indexOf(a.id));
+    expect((await repo.listarParaProcessar(agora, new Date(0), 1))).toHaveLength(1); // respeita o limite
+  });
+
+  it("listarParaProcessar também devolve tickets esquecidos em 'recebido'", async () => {
+    const esquecido = await repo.criar({ mensagem: "ficou parado em recebido" });
+
+    // "criado_em" é gravado com o relógio do SERVIDOR do banco. Se o relógio deste computador estiver
+    // alguns segundos atrasado em relação a ele (comum com um banco na nuvem), comparar com Date.now()
+    // faria o teste falhar sem haver erro no código. Por isso usamos a hora do próprio banco como referência.
+    const { rows } = await pool.query<{ agora: Date }>("SELECT now() AS agora");
+    const horaDoBanco = rows[0].agora;
+    const depois = new Date(horaDoBanco.getTime() + 1000);
+
+    expect((await repo.listarParaProcessar(horaDoBanco, depois, 50)).map((t) => t.id)).toContain(esquecido.id);
+    expect((await repo.listarParaProcessar(horaDoBanco, new Date(0), 50)).map((t) => t.id)).not.toContain(esquecido.id);
+  });
+
+  it("contarAguardandoIa conta só os tickets na fila", async () => {
+    const antes = await repo.contarAguardandoIa();
+    const t = await repo.criar({ mensagem: "para contar" });
+    expect(await repo.contarAguardandoIa()).toBe(antes);
+    await repo.enviarParaFila(t.id, { erro: "x", chamadas: 1, tentativasFila: 1, proximaTentativaEm: new Date() });
+    expect(await repo.contarAguardandoIa()).toBe(antes + 1);
+    await repo.atualizarStatus(t.id, "classificacao_manual");
+    expect(await repo.contarAguardandoIa()).toBe(antes);
   });
 });

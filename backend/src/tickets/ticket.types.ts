@@ -27,6 +27,8 @@ export interface Ticket {
   tentativasIa: number; // quantas vezes a IA foi chamada para este ticket
   erroIa: string | null; // por que a classificação automática falhou
   respostaBrutaIa: string | null; // última resposta recebida da IA (só guardada quando falha)
+  tentativasFila: number; // quantas vezes o ticket voltou para a fila por causa da IA indisponível
+  proximaTentativaEm: string | null; // quando a fila pode tentar de novo (só em "aguardando_ia")
 }
 
 export interface NovoTicket {
@@ -42,8 +44,17 @@ export interface DadosClassificacao {
 }
 
 // O que se guarda quando a IA não consegue classificar e o ticket vai para classificação manual.
+// "tentativas" = chamadas feitas à IA nesta rodada; o banco soma ao total do ticket.
 export interface FalhaClassificacao {
   erro: string;
   respostaBruta: string | null;
   tentativas: number;
+}
+
+// O que se guarda quando a IA está indisponível e o ticket espera na fila.
+export interface AgendamentoFila {
+  erro: string;
+  chamadas: number; // chamadas feitas à IA nesta rodada (soma ao total do ticket)
+  tentativasFila: number; // total de vezes que o ticket já voltou para a fila
+  proximaTentativaEm: Date;
 }

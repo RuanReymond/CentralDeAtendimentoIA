@@ -1,15 +1,29 @@
-import type { DadosClassificacao, FalhaClassificacao, NovoTicket, StatusTicket, Ticket } from "./ticket.types";
+import type {
+  AgendamentoFila,
+  DadosClassificacao,
+  FalhaClassificacao,
+  NovoTicket,
+  StatusTicket,
+  Ticket,
+} from "./ticket.types";
 
 // Interface única de acesso aos dados: existe uma versão em memória (testes e uso sem banco)
 // e uma versão PostgreSQL (src/db/pg-ticket.repository.ts).
+// "tentativas" e "chamadas" são sempre as feitas NESTA rodada; o repositório soma ao total do ticket.
 export interface TicketRepository {
   criar(dados: NovoTicket): Promise<Ticket>;
   listar(): Promise<Ticket[]>;
   buscarPorId(id: number): Promise<Ticket | undefined>;
-  // Grava o resultado da IA, muda o status para "aguardando_revisao" e registra quantas chamadas foram necessárias.
+  // Grava o resultado da IA e muda o status para "aguardando_revisao".
   aplicarClassificacao(id: number, dados: DadosClassificacao, tentativas: number): Promise<Ticket | undefined>;
   // A IA não conseguiu: o ticket vai para "classificacao_manual" com o motivo e a resposta bruta guardados.
   enviarParaClassificacaoManual(id: number, falha: FalhaClassificacao): Promise<Ticket | undefined>;
+  // A IA está indisponível: o ticket vira "aguardando_ia" e espera na fila até "proximaTentativaEm".
+  enviarParaFila(id: number, agendamento: AgendamentoFila): Promise<Ticket | undefined>;
+  // Tickets que a fila deve processar agora: "aguardando_ia" com a hora de tentar já chegada, e tickets
+  // esquecidos em "recebido" desde antes de "recebidoAntesDe" (o servidor caiu no meio do processamento).
+  listarParaProcessar(agora: Date, recebidoAntesDe: Date, limite: number): Promise<Ticket[]>;
+  contarAguardandoIa(): Promise<number>;
   atualizarStatus(id: number, status: StatusTicket): Promise<Ticket | undefined>;
 }
 
@@ -31,6 +45,8 @@ export class InMemoryTicketRepository implements TicketRepository {
       tentativasIa: 0,
       erroIa: null,
       respostaBrutaIa: null,
+      tentativasFila: 0,
+      proximaTentativaEm: null,
     };
     this.tickets.push(ticket);
     return { ...ticket };
@@ -46,32 +62,61 @@ export class InMemoryTicketRepository implements TicketRepository {
   }
 
   async aplicarClassificacao(id: number, dados: DadosClassificacao, tentativas: number): Promise<Ticket | undefined> {
-    return this.alterar(id, {
+    return this.alterar(id, (t) => ({
       ...dados,
       status: "aguardando_revisao",
-      tentativasIa: tentativas,
+      tentativasIa: t.tentativasIa + tentativas,
       erroIa: null,
       respostaBrutaIa: null,
-    });
+      proximaTentativaEm: null,
+    }));
   }
 
   async enviarParaClassificacaoManual(id: number, falha: FalhaClassificacao): Promise<Ticket | undefined> {
-    return this.alterar(id, {
+    return this.alterar(id, (t) => ({
       status: "classificacao_manual",
-      tentativasIa: falha.tentativas,
+      tentativasIa: t.tentativasIa + falha.tentativas,
       erroIa: falha.erro,
       respostaBrutaIa: falha.respostaBruta,
-    });
+      proximaTentativaEm: null,
+    }));
+  }
+
+  async enviarParaFila(id: number, agendamento: AgendamentoFila): Promise<Ticket | undefined> {
+    return this.alterar(id, (t) => ({
+      status: "aguardando_ia",
+      tentativasIa: t.tentativasIa + agendamento.chamadas,
+      erroIa: agendamento.erro,
+      tentativasFila: agendamento.tentativasFila,
+      proximaTentativaEm: agendamento.proximaTentativaEm.toISOString(),
+    }));
+  }
+
+  async listarParaProcessar(agora: Date, recebidoAntesDe: Date, limite: number): Promise<Ticket[]> {
+    const prontos = this.tickets.filter(
+      (t) =>
+        (t.status === "aguardando_ia" && t.proximaTentativaEm !== null && new Date(t.proximaTentativaEm) <= agora) ||
+        (t.status === "recebido" && new Date(t.criadoEm) <= recebidoAntesDe),
+    );
+    const chave = (t: Ticket) => new Date(t.proximaTentativaEm ?? t.criadoEm).getTime();
+    return prontos
+      .sort((a, b) => chave(a) - chave(b) || a.id - b.id)
+      .slice(0, limite)
+      .map((t) => ({ ...t }));
+  }
+
+  async contarAguardandoIa(): Promise<number> {
+    return this.tickets.filter((t) => t.status === "aguardando_ia").length;
   }
 
   async atualizarStatus(id: number, status: StatusTicket): Promise<Ticket | undefined> {
-    return this.alterar(id, { status });
+    return this.alterar(id, () => ({ status }));
   }
 
-  private alterar(id: number, mudancas: Partial<Ticket>): Ticket | undefined {
+  private alterar(id: number, mudancas: (atual: Ticket) => Partial<Ticket>): Ticket | undefined {
     const posicao = this.tickets.findIndex((t) => t.id === id);
     if (posicao === -1) return undefined;
-    this.tickets[posicao] = { ...this.tickets[posicao], ...mudancas };
+    this.tickets[posicao] = { ...this.tickets[posicao], ...mudancas(this.tickets[posicao]) };
     return { ...this.tickets[posicao] };
   }
 }

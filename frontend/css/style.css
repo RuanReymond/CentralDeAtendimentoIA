@@ -109,3 +109,15 @@ tr.detalhe td { background: #F7F9FB; }
   white-space: pre-wrap; overflow-wrap: anywhere; font-size: .82rem;
   background: var(--superficie); border: 1px solid var(--linha); border-radius: 6px;
 }
+
+/* Etapa 7: situação da IA (circuit breaker e fila) */
+.status-ia {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .6rem;
+  margin: 0 0 1rem; padding: .6rem .9rem; font-size: .9rem;
+  background: var(--superficie); border: 1px solid var(--linha); border-left-width: 5px; border-radius: 8px;
+}
+.status-ia.fechado { border-left-color: #0E8F6B; }
+.status-ia.atencao, .status-ia.meio_aberto { border-left-color: #C2620A; }
+.status-ia.aberto { border-left-color: var(--urgente); background: #FDF2F2; }
+.acoes-ia { display: inline-flex; gap: .5rem; }
+.acoes-ia .secundario { padding: .3rem .7rem; font-size: .85rem; }

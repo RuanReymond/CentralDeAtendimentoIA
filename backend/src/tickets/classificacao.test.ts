@@ -1,6 +1,7 @@
 import request from "supertest";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MockProvider } from "../ai/mock.provider";
+import { criarServicoIa } from "../ai/servico-ia";
 import { createApp } from "../app";
 import { InMemoryTicketRepository } from "./ticket.repository";
 import type { Ticket } from "./ticket.types";
@@ -10,11 +11,22 @@ let app: ReturnType<typeof createApp>;
 beforeEach(() => {
   vi.spyOn(console, "log").mockImplementation(() => {});
   vi.spyOn(console, "warn").mockImplementation(() => {});
-  app = createApp(new InMemoryTicketRepository(), {
-    provider: new MockProvider({ latenciaMs: 30 }),
+  const repo = new InMemoryTicketRepository();
+  const servico = criarServicoIa(repo, new MockProvider({ latenciaMs: 30 }), {
     timeoutMs: 150,
     maxRetentativas: 2,
+    retentativasRede: 0, // a IA fora do ar tem os próprios testes (ia.test.ts e fila-classificacao.test.ts)
+    esperaBaseMs: 1,
+    cbLimiteFalhas: 1000,
+    cbEsperaMs: 1000,
+    filaIntervaloMs: 20,
+    filaEsperaBaseMs: 10,
+    filaEsperaMaxMs: 40,
+    filaMaxTentativas: 5,
+    filaIdadeMaxMs: 60_000,
+    recuperarRecebidoAposMs: 60_000,
   });
+  app = createApp(repo, servico);
 });
 
 afterEach(() => vi.restoreAllMocks());
@@ -86,11 +98,12 @@ describe("resposta inválida da IA", () => {
   });
 });
 
-describe("falhas de comunicação (a etapa 7 vai tratar melhor)", () => {
-  it.each(["timeout", "indisponivel"])("'%s': uma única chamada, classificação manual, sem resposta bruta", async (modo) => {
+describe("IA que não responde: o ticket espera na fila (detalhes em ia.test.ts)", () => {
+  it.each(["timeout", "indisponivel"])("'%s': uma única chamada, o ticket vai para a fila 'aguardando_ia'", async (modo) => {
     const ticket = await aguardarClassificacao((await enviar(`Meu pedido atrasou [falha:${modo}]`)).id);
-    expect(ticket).toMatchObject({ status: "classificacao_manual", tentativasIa: 1, respostaBrutaIa: null });
+    expect(ticket).toMatchObject({ status: "aguardando_ia", tentativasIa: 1, tentativasFila: 1, respostaBrutaIa: null });
     expect(ticket.erroIa).toContain(modo === "timeout" ? "timeout" : "provedor_indisponivel");
+    expect(ticket.proximaTentativaEm).toBeTruthy();
   });
 
   it("uma falha não afeta os outros tickets", async () => {

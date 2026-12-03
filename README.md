@@ -17,20 +17,26 @@ O foco do projeto não é só chamar uma IA, e sim **tratar bem o que acontece a
 flowchart LR
   C[Cliente no chat] -->|POST /tickets| B[Backend]
   B -->|salva como recebido| D[(PostgreSQL)]
-  B -->|pede classificação| IA[IA]
+  B --> CB{Circuit breaker}
+  CB -->|fechado| IA[IA]
+  CB -->|aberto| Q[Fila: aguardando_ia]
+  IA -->|sem resposta: espera crescente e nova tentativa| IA
+  IA -->|continua sem resposta| Q
+  Q -->|a IA voltou| CB
   IA --> L[Limpeza e validação]
   L -->|válida| D
   L -->|inválida| R{Ainda há tentativas?}
   R -->|sim: reenvia o erro à IA| IA
   R -->|não| M[Classificação manual com a resposta bruta guardada]
   M --> D
+  Q --> D
   D --> P[Painel de acompanhamento]
   P --> F[Funcionário revisa a resposta sugerida]
 ```
 
 O ticket é gravado **antes** de qualquer chamada à IA, então o cliente nunca perde a mensagem,
-mesmo que a IA esteja fora do ar. Hoje a IA é um provedor simulado, que pode falhar de propósito;
-a IA real entra na etapa 8.
+mesmo que a IA esteja fora do ar: o ticket espera na fila e é processado sozinho quando ela volta.
+Hoje a IA é um provedor simulado, que pode falhar de propósito; a IA real entra na etapa 8.
 
 ## Status do projeto
 
@@ -40,7 +46,7 @@ a IA real entra na etapa 8.
 - [x] 4. Frontend ligado à API, com atualização automática do painel
 - [x] 5. Serviço de IA com provedor simulado (que pode falhar de propósito)
 - [x] 6. Validação da resposta e tratamento de resposta inválida
-- [ ] 7. API da IA indisponível: timeout, retentativas, circuit breaker e fila
+- [x] 7. API da IA indisponível: timeout, retentativas, circuit breaker e fila
 - [ ] 8. IA real gratuita (Gemini) usando a mesma interface
 - [ ] 9. Revisão humana: aprovar, editar ou descartar a resposta sugerida
 - [ ] 10. Testes dos cenários de falha, documentação e deploy da demonstração
@@ -66,7 +72,7 @@ a IA real entra na etapa 8.
 │   └── js/                 api.js, dados.js, chat.js, painel.js
 ├── backend/
 │   ├── src/
-│   │   ├── ai/             IA: interface, provedor simulado, validação e retentativas
+│   │   ├── ai/             IA: provedor simulado, validação, circuit breaker e fila
 │   │   ├── db/             conexão, migrações e repositório PostgreSQL
 │   │   ├── middlewares/    tratamento de erros
 │   │   ├── tickets/        tipos, validação, rotas e repositório em memória
@@ -111,7 +117,12 @@ Com a IA simulada, dá para provocar cada falha pelo próprio chat, escrevendo u
 | `Meu pedido atrasou [falha:markdown]` | a IA devolve o JSON dentro de um bloco markdown; a limpeza conserta |
 | `Meu pedido atrasou [falha:json_quebrado:1]` | a IA erra uma vez, recebe o erro de volta e acerta na 2ª chamada |
 | `Meu pedido atrasou [falha:json_quebrado]` | a IA erra 3 vezes; o ticket vai para classificação manual com a resposta bruta guardada |
-| `Meu pedido atrasou [falha:timeout]` | a IA não responde; o ticket vai para classificação manual |
+| `Meu pedido atrasou [falha:timeout]` | a IA não responde; tenta de novo com espera crescente e o ticket vai para a fila `aguardando_ia` |
+
+**Derrubar a IA de verdade (circuit breaker e fila):** no painel, clique em "Simular queda da IA (30s)" e escreva
+algumas mensagens no chat. Todos os clientes recebem o protocolo na hora, os tickets ficam em "Aguardando IA", o
+circuit breaker abre (faixa vermelha no painel) e a IA deixa de ser chamada. Clique em "Restaurar IA": o circuito
+faz uma chamada de teste, fecha, e a fila classifica os tickets sozinha.
 
 No painel, clique no assunto de um ticket para ver a resposta sugerida e, nos que falharam, o motivo e a
 última resposta bruta da IA. A lista completa de modos está em `backend/README.md`.
@@ -145,8 +156,16 @@ como resposta inválida):
 | Banco de dados fora do ar | responde 503 `banco_indisponivel`, sem expor detalhes internos | implementado |
 | Resposta da IA com formato sujo (markdown, texto em volta, maiúsculas e acentos nos valores) | limpa e normaliza, sem nova chamada | implementado |
 | Resposta da IA inválida (JSON quebrado, campo faltando, valor fora da lista) | pede de novo até 2 vezes, enviando à IA o erro; se persistir, `classificacao_manual` com o motivo e a resposta bruta guardados | implementado |
-| IA que demora demais | tempo limite; o ticket vai para `classificacao_manual` | básico (etapa 7 melhora) |
-| API da IA indisponível | hoje o ticket vai para `classificacao_manual`; depois: retentativas com espera crescente, circuit breaker e fila de tickets `aguardando_ia` | etapa 7 |
+| IA que não responde (timeout ou API fora do ar) | tenta de novo na hora com espera crescente; se continuar, o ticket vai para a fila `aguardando_ia` | implementado |
+| Várias falhas de comunicação seguidas com a IA | o circuit breaker abre: a IA deixa de ser chamada (nada de esperar timeout) e os tickets vão direto para a fila | implementado |
+| IA volta | o circuito faz uma chamada de teste; se der certo, fecha, e a fila processa os tickets sozinha | implementado |
+| IA fora do ar por muito tempo | depois de 8 voltas na fila, ou 10 minutos de espera, o ticket vai para `classificacao_manual` | implementado |
+| Servidor caiu, ou o banco falhou, no meio do processamento | tickets esquecidos em `recebido` são retomados pela fila | implementado |
+
+## Limitações conhecidas
+
+- Funciona com **uma instância** do backend: o controle de "ticket em processamento" e o estado do circuit breaker ficam na memória.
+- O estado do circuit breaker volta a "fechado" quando o servidor reinicia; a fila não se perde, porque fica no banco.
 
 ## Segurança
 

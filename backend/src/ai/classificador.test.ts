@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import type { AiProvider, OpcoesChamada } from "./ai.provider";
+import { ErroProvedor, type AiProvider, type OpcoesChamada } from "./ai.provider";
+import { CircuitBreaker } from "./circuit-breaker";
 import { classificarMensagem } from "./classificador";
 import { MockProvider, type ModoMock } from "./mock.provider";
 
@@ -123,5 +124,170 @@ describe("classificarMensagem: falhas de comunicação (não são retentadas nes
     };
     const r = await classificarMensagem(provider, MENSAGEM, opcoes(2, 60));
     expect(r).toMatchObject({ ok: false, motivo: "timeout", tentativas: 2, respostaBruta: "resposta torta" });
+  });
+});
+
+// ---------------------------------------------------------------------------------------------
+// Etapa 7: IA que não responde (timeout / API fora do ar): espera crescente e circuit breaker
+// ---------------------------------------------------------------------------------------------
+
+type Resposta = string | Error;
+
+// Provedor que segue um roteiro: devolve texto ou lança o erro, na ordem. Repete o último item.
+function roteiro(respostas: Resposta[]) {
+  const chamadas: { mensagem: string; opcoes: OpcoesChamada }[] = [];
+  const provider: AiProvider = {
+    nome: "roteiro",
+    classificar: async (mensagem, o = {}) => {
+      chamadas.push({ mensagem, opcoes: o });
+      const item = respostas[Math.min(chamadas.length - 1, respostas.length - 1)];
+      if (item instanceof Error) throw item;
+      return item;
+    },
+  };
+  return { provider, chamadas };
+}
+
+const fora = () => new ErroProvedor("Serviço de IA indisponível (503).", 503);
+
+// Espera "de mentira": registra os tempos pedidos sem esperar de verdade.
+function dormirFalso() {
+  const esperas: number[] = [];
+  return { esperas, dormir: async (ms: number) => void esperas.push(ms) };
+}
+
+const rede = (extra: Record<string, unknown> = {}) => {
+  const { esperas, dormir } = dormirFalso();
+  return { esperas, opcoes: { timeoutMs: 1000, maxRetentativas: 2, retentativasRede: 3, esperaBaseMs: 500, aleatorio: () => 1, dormir, ...extra } };
+};
+
+describe("classificarMensagem: IA sem resposta, com espera crescente", () => {
+  it("IA que falha duas vezes e volta: tenta de novo, esperando 500 ms e depois 1000 ms", async () => {
+    const { provider, chamadas } = roteiro([fora(), fora(), valida]);
+    const { opcoes, esperas } = rede();
+
+    const r = await classificarMensagem(provider, MENSAGEM, opcoes);
+    expect(r).toMatchObject({ ok: true, tentativas: 3 });
+    expect(esperas).toEqual([500, 1000]);
+    expect(chamadas.map((c) => c.opcoes.tentativa)).toEqual([1, 2, 3]);
+  });
+
+  it("sem retentativas de rede, a falha de comunicação é devolvida na hora", async () => {
+    const { provider, chamadas } = roteiro([fora()]);
+    const { opcoes, esperas } = rede({ retentativasRede: 0 });
+
+    const r = await classificarMensagem(provider, MENSAGEM, opcoes);
+    expect(r).toMatchObject({ ok: false, motivo: "provedor_indisponivel", tentativas: 1, respostaBruta: null });
+    expect(chamadas).toHaveLength(1);
+    expect(esperas).toEqual([]);
+  });
+
+  it("IA fora do ar por muito tempo: gasta as retentativas e devolve provedor_indisponivel", async () => {
+    const { provider, chamadas } = roteiro([fora()]);
+    const { opcoes, esperas } = rede({ retentativasRede: 3 });
+
+    const r = await classificarMensagem(provider, MENSAGEM, opcoes);
+    expect(r).toMatchObject({ ok: false, motivo: "provedor_indisponivel", tentativas: 4 });
+    expect(chamadas).toHaveLength(4);
+    expect(esperas).toEqual([500, 1000, 2000]);
+  });
+
+  it("respeita o teto da espera", async () => {
+    const { provider } = roteiro([fora()]);
+    const { opcoes, esperas } = rede({ retentativasRede: 4, esperaMaxMs: 800 });
+
+    await classificarMensagem(provider, MENSAGEM, opcoes);
+    expect(esperas).toEqual([500, 800, 800, 800]);
+  });
+
+  it("timeout também é retentado: a 1ª chamada trava, a 2ª responde", async () => {
+    let chamada = 0;
+    const provider: AiProvider = {
+      nome: "trava-uma-vez",
+      classificar: () => (++chamada === 1 ? new Promise<string>(() => {}) : Promise.resolve(valida)),
+    };
+    const { opcoes, esperas } = rede({ timeoutMs: 60 });
+
+    const r = await classificarMensagem(provider, MENSAGEM, opcoes);
+    expect(r).toMatchObject({ ok: true, tentativas: 2 });
+    expect(esperas).toEqual([500]);
+  });
+
+  it("timeout persistente devolve 'timeout' depois das retentativas", async () => {
+    const travado: AiProvider = { nome: "travado", classificar: () => new Promise<string>(() => {}) };
+    const { opcoes } = rede({ timeoutMs: 40, retentativasRede: 1 });
+
+    const r = await classificarMensagem(travado, MENSAGEM, opcoes);
+    expect(r).toMatchObject({ ok: false, motivo: "timeout", tentativas: 2 });
+  });
+
+  it("os dois tipos de retentativa são independentes: 503, resposta torta, resposta certa", async () => {
+    const { provider, chamadas } = roteiro([fora(), "json torto", valida]);
+    const { opcoes } = rede({ retentativasRede: 1, maxRetentativas: 1 });
+
+    const r = await classificarMensagem(provider, MENSAGEM, opcoes);
+    expect(r).toMatchObject({ ok: true, tentativas: 3 });
+    expect(chamadas[1].opcoes.correcao).toBeUndefined(); // depois do 503 não há o que corrigir
+    expect(chamadas[2].opcoes.correcao?.respostaAnterior).toBe("json torto");
+  });
+
+  it("a correção pedida continua valendo depois de uma falha de comunicação", async () => {
+    const { provider, chamadas } = roteiro(["json torto", fora(), valida]);
+    const { opcoes } = rede({ retentativasRede: 1, maxRetentativas: 1 });
+
+    const r = await classificarMensagem(provider, MENSAGEM, opcoes);
+    expect(r).toMatchObject({ ok: true, tentativas: 3 });
+    expect(chamadas[2].opcoes.correcao?.respostaAnterior).toBe("json torto");
+  });
+});
+
+describe("classificarMensagem: circuit breaker", () => {
+  it("circuito aberto: nem chama a IA e devolve 'circuito_aberto' sem esperar", async () => {
+    const breaker = new CircuitBreaker({ limiteFalhas: 1, esperaMs: 60_000 });
+    breaker.permitir();
+    breaker.registrarFalha();
+    const { provider, chamadas } = roteiro([valida]);
+    const { opcoes, esperas } = rede({ breaker });
+
+    const r = await classificarMensagem(provider, MENSAGEM, opcoes);
+    expect(r).toMatchObject({ ok: false, motivo: "circuito_aberto", tentativas: 0 });
+    expect(chamadas).toHaveLength(0);
+    expect(esperas).toEqual([]);
+  });
+
+  it("falhas seguidas abrem o circuito no meio das retentativas, que param na hora", async () => {
+    const breaker = new CircuitBreaker({ limiteFalhas: 2, esperaMs: 60_000 });
+    const { provider, chamadas } = roteiro([fora()]);
+    const { opcoes, esperas } = rede({ breaker, retentativasRede: 5 });
+
+    const r = await classificarMensagem(provider, MENSAGEM, opcoes);
+    expect(r).toMatchObject({ ok: false, motivo: "circuito_aberto", tentativas: 2 });
+    expect(chamadas).toHaveLength(2); // a 3ª tentativa foi barrada pelo circuito
+    expect(esperas).toHaveLength(2);
+    expect(breaker.estado).toBe("aberto");
+  });
+
+  it("resposta inválida prova que a IA está no ar: não conta como falha do circuito", async () => {
+    const breaker = new CircuitBreaker({ limiteFalhas: 2, esperaMs: 60_000 });
+    const { provider, chamadas } = roteiro(["lixo"]);
+    const { opcoes } = rede({ breaker, maxRetentativas: 5 });
+
+    const r = await classificarMensagem(provider, MENSAGEM, opcoes);
+    expect(r).toMatchObject({ ok: false, motivo: "json_invalido", tentativas: 6 });
+    expect(chamadas).toHaveLength(6);
+    expect(breaker.estado).toBe("fechado");
+    expect(breaker.situacao().falhasSeguidas).toBe(0);
+  });
+
+  it("uma resposta boa zera a contagem de falhas do circuito", async () => {
+    const breaker = new CircuitBreaker({ limiteFalhas: 3, esperaMs: 60_000 });
+    const { opcoes } = rede({ breaker, retentativasRede: 0 });
+
+    await classificarMensagem(roteiro([fora()]).provider, MENSAGEM, opcoes);
+    await classificarMensagem(roteiro([fora()]).provider, MENSAGEM, opcoes);
+    expect(breaker.situacao().falhasSeguidas).toBe(2);
+
+    await classificarMensagem(roteiro([valida]).provider, MENSAGEM, opcoes);
+    expect(breaker.situacao().falhasSeguidas).toBe(0);
   });
 });

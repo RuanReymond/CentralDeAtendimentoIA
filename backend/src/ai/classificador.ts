@@ -1,17 +1,34 @@
 import type { AiProvider, Correcao, OpcoesChamada } from "./ai.provider";
 import type { Classificacao } from "./ai.schema";
+import type { CircuitBreaker } from "./circuit-breaker";
+import { calcularEspera, dormir as dormirPadrao } from "./espera";
 import { analisarResposta } from "./validar-resposta";
 
-export type MotivoFalha = "timeout" | "provedor_indisponivel" | "json_invalido" | "contrato_invalido";
+export type MotivoComunicacao = "timeout" | "provedor_indisponivel" | "circuito_aberto";
+export type MotivoFalha = MotivoComunicacao | "json_invalido" | "contrato_invalido";
+
+// Falhas de comunicação: o problema é a IA (ou a rede), não a mensagem. O ticket espera na fila.
+export function ehFalhaDeComunicacao(motivo: MotivoFalha): motivo is MotivoComunicacao {
+  return motivo === "timeout" || motivo === "provedor_indisponivel" || motivo === "circuito_aberto";
+}
 
 export type ResultadoClassificacao =
   | { ok: true; classificacao: Classificacao; tentativas: number; recuperada: boolean }
   | { ok: false; motivo: MotivoFalha; detalhe: string; tentativas: number; respostaBruta: string | null };
+// "tentativas" = chamadas realmente feitas à IA (o circuito aberto não faz chamada, então conta 0).
 
 export interface OpcoesClassificacao {
   timeoutMs: number;
-  // Quantas vezes pedir de novo quando a resposta vem inválida (além da primeira chamada).
+  // Quantas vezes pedir de novo quando a resposta vem INVÁLIDA, sem espera (além da primeira chamada).
   maxRetentativas: number;
+  // Quantas vezes tentar de novo quando a IA NÃO RESPONDE (timeout ou API fora do ar), com espera crescente.
+  retentativasRede?: number;
+  esperaBaseMs?: number; // 1ª espera; dobra a cada retentativa
+  esperaMaxMs?: number; // teto da espera
+  breaker?: CircuitBreaker;
+  // Injetáveis para os testes:
+  dormir?: (ms: number) => Promise<void>;
+  aleatorio?: () => number;
 }
 
 class ErroTimeout extends Error {}
@@ -30,11 +47,20 @@ function comTimeout<T>(promessa: Promise<T>, ms: number, aoEstourar: () => void)
 
 type Chamada =
   | { ok: true; bruto: string }
-  | { ok: false; motivo: "timeout" | "provedor_indisponivel"; detalhe: string };
+  | { ok: false; motivo: MotivoComunicacao; detalhe: string; chamou: boolean };
 
-// Uma chamada à IA, com tempo limite. Erros de comunicação (timeout, API fora do ar) NÃO são
-// retentados aqui: esse tratamento (espera crescente, circuit breaker, fila) é a etapa 7.
-async function chamarIa(provider: AiProvider, mensagem: string, opcoes: OpcoesChamada, timeoutMs: number): Promise<Chamada> {
+// Uma chamada à IA, protegida pelo circuit breaker e por um tempo limite.
+async function chamarIa(
+  provider: AiProvider,
+  mensagem: string,
+  opcoes: OpcoesChamada,
+  timeoutMs: number,
+  breaker?: CircuitBreaker,
+): Promise<Chamada> {
+  if (breaker && !breaker.permitir()) {
+    return { ok: false, motivo: "circuito_aberto", detalhe: "circuit breaker aberto: a IA está fora do ar e não foi chamada", chamou: false };
+  }
+
   const controle = new AbortController();
   let estourou = false; // marcado ANTES de cancelar: o provedor pode rejeitar a promessa ao ser cancelado
   try {
@@ -46,48 +72,63 @@ async function chamarIa(provider: AiProvider, mensagem: string, opcoes: OpcoesCh
         controle.abort();
       },
     );
+    breaker?.registrarSucesso(); // a IA respondeu (mesmo que o conteúdo seja ruim)
     return { ok: true, bruto };
   } catch (erro) {
+    breaker?.registrarFalha();
     if (estourou || erro instanceof ErroTimeout) {
-      return { ok: false, motivo: "timeout", detalhe: `sem resposta em ${timeoutMs} ms` };
+      return { ok: false, motivo: "timeout", detalhe: `sem resposta em ${timeoutMs} ms`, chamou: true };
     }
-    return { ok: false, motivo: "provedor_indisponivel", detalhe: erro instanceof Error ? erro.message : String(erro) };
+    return { ok: false, motivo: "provedor_indisponivel", detalhe: erro instanceof Error ? erro.message : String(erro), chamou: true };
   }
 }
 
-// Pede a classificação à IA e confere se o que voltou é utilizável.
-//  1. limpa o texto e valida o JSON (validar-resposta.ts);
-//  2. se a resposta for inválida, pede de novo mostrando à IA o que veio e o que estava errado,
-//     até "maxRetentativas" vezes;
-//  3. se continuar inválida, devolve a falha com a última resposta bruta, para guardar no ticket.
+// Pede a classificação à IA e confere se o que voltou é utilizável. Há dois tipos de problema, tratados de formas diferentes:
+//
+//  A) A IA NÃO RESPONDE (timeout, API fora do ar): tenta de novo com ESPERA CRESCENTE, até "retentativasRede" vezes.
+//     Se o circuit breaker estiver aberto, nem chama. Se continuar sem resposta, devolve a falha de comunicação
+//     e quem chamou decide (o ticket vai para a fila "aguardando_ia").
+//  B) A IA RESPONDE MAL (JSON quebrado, campo faltando...): limpa o texto, valida, e se ainda assim for inválida
+//     pede de novo SEM espera, mostrando à IA o que veio e o que estava errado, até "maxRetentativas" vezes.
 export async function classificarMensagem(
   provider: AiProvider,
   mensagem: string,
-  { timeoutMs, maxRetentativas }: OpcoesClassificacao,
+  opcoes: OpcoesClassificacao,
 ): Promise<ResultadoClassificacao> {
-  const totalChamadas = 1 + Math.max(0, maxRetentativas);
+  const maxRede = Math.max(0, opcoes.retentativasRede ?? 0);
+  const esperaBase = opcoes.esperaBaseMs ?? 500;
+  const esperaMax = opcoes.esperaMaxMs ?? 10_000;
+  const dormir = opcoes.dormir ?? dormirPadrao;
+
+  let chamadas = 0;
+  let esperasUsadas = 0;
+  let invalidasUsadas = 0;
   let correcao: Correcao | undefined;
   let ultimaBruta: string | null = null;
-  let ultimaFalha: { motivo: "json_invalido" | "contrato_invalido"; detalhe: string } = {
-    motivo: "json_invalido",
-    detalhe: "a IA não respondeu",
-  };
 
-  for (let tentativa = 1; tentativa <= totalChamadas; tentativa++) {
-    const chamada = await chamarIa(provider, mensagem, { tentativa, correcao }, timeoutMs);
+  while (true) {
+    const chamada = await chamarIa(provider, mensagem, { tentativa: chamadas + 1, correcao }, opcoes.timeoutMs, opcoes.breaker);
+    if (chamada.ok || chamada.chamou) chamadas++;
+
     if (!chamada.ok) {
-      return { ok: false, motivo: chamada.motivo, detalhe: chamada.detalhe, tentativas: tentativa, respostaBruta: ultimaBruta };
+      const podeTentarDeNovo = chamada.motivo !== "circuito_aberto" && esperasUsadas < maxRede;
+      if (!podeTentarDeNovo) {
+        return { ok: false, motivo: chamada.motivo, detalhe: chamada.detalhe, tentativas: chamadas, respostaBruta: ultimaBruta };
+      }
+      await dormir(calcularEspera(esperasUsadas, esperaBase, esperaMax, opcoes.aleatorio));
+      esperasUsadas++;
+      continue;
     }
 
     ultimaBruta = chamada.bruto;
     const analise = analisarResposta(chamada.bruto);
     if (analise.ok) {
-      return { ok: true, classificacao: analise.classificacao, tentativas: tentativa, recuperada: analise.recuperada || tentativa > 1 };
+      return { ok: true, classificacao: analise.classificacao, tentativas: chamadas, recuperada: analise.recuperada || chamadas > 1 };
     }
-
-    ultimaFalha = { motivo: analise.motivo, detalhe: analise.detalhe };
+    if (invalidasUsadas >= opcoes.maxRetentativas) {
+      return { ok: false, motivo: analise.motivo, detalhe: analise.detalhe, tentativas: chamadas, respostaBruta: ultimaBruta };
+    }
+    invalidasUsadas++;
     correcao = { respostaAnterior: chamada.bruto, erro: analise.detalhe };
   }
-
-  return { ok: false, ...ultimaFalha, tentativas: totalChamadas, respostaBruta: ultimaBruta };
 }

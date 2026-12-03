@@ -94,6 +94,36 @@ describe("MockProvider", () => {
     expect(() => JSON.parse(bruto)).toThrow();
   });
 
+  it("derrubar() faz TODAS as chamadas falharem por um tempo, mesmo com marcador na mensagem", async () => {
+    const provider = mock("normal");
+    provider.derrubar(60_000);
+
+    await expect(provider.classificar(MENSAGEM)).rejects.toMatchObject({ name: "ErroProvedor", status: 503 });
+    await expect(provider.classificar(`${MENSAGEM} [falha:markdown]`)).rejects.toBeInstanceOf(ErroProvedor);
+    expect(provider.quedaRestanteMs).toBeGreaterThan(50_000);
+
+    provider.restaurar();
+    expect(provider.quedaRestanteMs).toBe(0);
+    expect(JSON.parse(await provider.classificar(MENSAGEM)).categoria).toBe("financeiro");
+  });
+
+  it("a queda termina sozinha quando o tempo acaba", async () => {
+    const provider = mock("normal");
+    provider.derrubar(40);
+    await expect(provider.classificar(MENSAGEM)).rejects.toBeInstanceOf(ErroProvedor);
+    await new Promise((r) => setTimeout(r, 70));
+    expect(JSON.parse(await provider.classificar(MENSAGEM)).categoria).toBe("financeiro");
+  });
+
+  it("queda do tipo 'timeout' deixa a chamada pendurada até ser cancelada", async () => {
+    const provider = mock("normal");
+    provider.derrubar(60_000, "timeout");
+    const controle = new AbortController();
+    const chamada = provider.classificar(MENSAGEM, { signal: controle.signal });
+    setTimeout(() => controle.abort(), 30);
+    await expect(chamada).rejects.toThrow("cancelada");
+  });
+
   it("modo instavel: na maior parte responde bem, às vezes sorteia uma falha", async () => {
     const sorteios = [0.9, 0.1, 0]; // 1ª chamada: normal. 2ª: falha, e o 0 escolhe a primeira falha (json_quebrado)
     const provider = new MockProvider({ modo: "instavel", latenciaMs: 0, aleatorio: () => sorteios.shift() ?? 0.9 });

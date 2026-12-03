@@ -134,11 +134,27 @@ function renderTabela(filtrados) {
     const grade = criar("div", "detalhe-grade");
     const a = criar("div"); a.append(criar("h2", "", "Mensagem do cliente"), criar("p", "", t.mensagem));
     const b = criar("div"); b.append(criar("h2", "", "Resposta sugerida"), criar("p", "", t.respostaSugerida || "Ainda não disponível."));
-    if (t.tentativasIa > 1 && !t.erroIa) b.append(criar("small", "nota", `A IA acertou na tentativa ${t.tentativasIa}.`));
+    if (!t.erroIa && t.status !== "aguardando_ia") {
+      if (t.tentativasFila > 0) {
+        b.append(criar("small", "nota", `Esperou na fila ${t.tentativasFila} ${t.tentativasFila === 1 ? "vez" : "vezes"} até a IA voltar.`));
+      } else if (t.tentativasIa > 1) {
+        b.append(criar("small", "nota", `A IA acertou na tentativa ${t.tentativasIa}.`));
+      }
+    }
     grade.append(a, b);
 
-    // Quando a IA falhou, mostra por quê e o que ela respondeu (para investigar ou resolver na mão).
-    if (t.erroIa) {
+    // Ticket na fila: mostra por que está esperando e quando será tentado de novo.
+    if (t.status === "aguardando_ia") {
+      const hora = t.proximaTentativaEm ? formatarHora(new Date(t.proximaTentativaEm)) : "em breve";
+      const vezes = `${t.tentativasFila} ${t.tentativasFila === 1 ? "vez" : "vezes"}`;
+      const c = criar("div");
+      c.append(
+        criar("h2", "", "Aguardando a IA voltar"),
+        criar("p", "", `${t.erroIa || ""} Próxima tentativa às ${hora}. Já voltou para a fila ${vezes}.`)
+      );
+      grade.append(c);
+    // Quando a IA falhou de vez, mostra por quê e o que ela respondeu (para investigar ou resolver na mão).
+    } else if (t.erroIa) {
       const plural = t.tentativasIa === 1 ? "chamada" : "chamadas";
       const c = criar("div"); c.append(criar("h2", "", `Motivo da falha (${t.tentativasIa} ${plural} à IA)`), criar("p", "", t.erroIa));
       const d = criar("div"); d.append(criar("h2", "", "Última resposta bruta da IA"), criar("pre", "", t.respostaBrutaIa || "(a IA não chegou a responder)"));
@@ -175,6 +191,39 @@ function render() {
   renderTabela(filtrados);
 }
 
+// ---------- situação da IA (circuit breaker e fila) ----------
+function descreverStatusIa(s) {
+  const fila = s.fila.aguardando;
+  const naFila = fila ? ` ${fila} ${fila === 1 ? "ticket aguarda" : "tickets aguardam"} na fila.` : "";
+  const queda = s.simulacao && s.simulacao.quedaRestanteSegundos > 0
+    ? ` Queda simulada: ${s.simulacao.quedaRestanteSegundos}s restantes.` : "";
+
+  if (s.circuito.estado === "aberto") {
+    return { classe: "aberto", texto: `IA indisponível: o circuit breaker está aberto e testa de novo em ${s.circuito.reabreEmSegundos}s.${naFila}${queda}` };
+  }
+  if (s.circuito.estado === "meio_aberto") {
+    return { classe: "meio_aberto", texto: `Testando se a IA voltou...${naFila}${queda}` };
+  }
+  if (fila || queda) {
+    return { classe: "atencao", texto: `IA operando, com atenção.${naFila}${queda}` };
+  }
+  return { classe: "fechado", texto: "IA operando normalmente." };
+}
+
+async function atualizarStatusIa() {
+  const bloco = el("status-ia");
+  try {
+    const s = await lerStatusIa();
+    const { classe, texto } = descreverStatusIa(s);
+    bloco.className = "status-ia " + classe;
+    el("status-ia-texto").textContent = texto;
+    el("acoes-ia").hidden = !s.simulavel;
+    bloco.hidden = false;
+  } catch (erro) {
+    bloco.hidden = true; // servidor antigo ou fora do ar: o aviso principal já cobre
+  }
+}
+
 // ---------- atualização periódica (polling) ----------
 // Cada ciclo agenda o próximo só quando termina, então requisições nunca se sobrepõem.
 // Com o servidor fora do ar a espera dobra (5s, 10s, 20s, 30s...) e volta ao normal ao reconectar.
@@ -203,6 +252,7 @@ async function atualizar() {
       render();
     }
     mostrarStatus(`Atualizado às ${formatarHora(new Date())}. Verificando novidades a cada ${INTERVALO_MS / 1000}s.`, false);
+    await atualizarStatusIa();
   } catch (erro) {
     falhasSeguidas++;
     const espera = Math.round(proximoIntervalo() / 1000);
@@ -238,6 +288,16 @@ el("btn-exemplos").addEventListener("click", async () => {
     botao.disabled = false;
     atualizar();
   }
+});
+
+el("btn-queda").addEventListener("click", async () => {
+  try { await simularQueda(30); } catch (erro) { mostrarStatus(erro.message, true); }
+  atualizar();
+});
+
+el("btn-restaurar").addEventListener("click", async () => {
+  try { await restaurarIa(); } catch (erro) { mostrarStatus(erro.message, true); }
+  atualizar();
 });
 
 mostrarVazio("Carregando tickets...");

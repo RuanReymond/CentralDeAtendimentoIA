@@ -1,6 +1,7 @@
 import type { Pool } from "pg";
 import type { TicketRepository } from "../tickets/ticket.repository";
 import type {
+  AgendamentoFila,
   Categoria,
   DadosClassificacao,
   FalhaClassificacao,
@@ -22,6 +23,8 @@ interface LinhaTicket {
   tentativas_ia: number;
   erro_ia: string | null;
   resposta_bruta_ia: string | null;
+  tentativas_fila: number;
+  proxima_tentativa_em: Date | null;
 }
 
 // Converte a linha do banco (snake_case) para o formato que a API devolve (camelCase).
@@ -38,6 +41,8 @@ function paraTicket(linha: LinhaTicket): Ticket {
     tentativasIa: linha.tentativas_ia,
     erroIa: linha.erro_ia,
     respostaBrutaIa: linha.resposta_bruta_ia,
+    tentativasFila: linha.tentativas_fila,
+    proximaTentativaEm: linha.proxima_tentativa_em ? linha.proxima_tentativa_em.toISOString() : null,
   };
 }
 
@@ -68,8 +73,9 @@ export class PgTicketRepository implements TicketRepository {
     const { rows } = await this.pool.query<LinhaTicket>(
       `UPDATE tickets
           SET categoria = $2, prioridade = $3, assunto = $4, resposta_sugerida = $5,
-              status = 'aguardando_revisao', tentativas_ia = $6,
-              erro_ia = NULL, resposta_bruta_ia = NULL, atualizado_em = now()
+              status = 'aguardando_revisao', tentativas_ia = tentativas_ia + $6,
+              erro_ia = NULL, resposta_bruta_ia = NULL, proxima_tentativa_em = NULL,
+              atualizado_em = now()
         WHERE id = $1
         RETURNING *`,
       [id, dados.categoria, dados.prioridade, dados.assunto, dados.respostaSugerida, tentativas],
@@ -81,12 +87,43 @@ export class PgTicketRepository implements TicketRepository {
     const { rows } = await this.pool.query<LinhaTicket>(
       `UPDATE tickets
           SET status = 'classificacao_manual', erro_ia = $2, resposta_bruta_ia = $3,
-              tentativas_ia = $4, atualizado_em = now()
+              tentativas_ia = tentativas_ia + $4, proxima_tentativa_em = NULL, atualizado_em = now()
         WHERE id = $1
         RETURNING *`,
       [id, falha.erro, falha.respostaBruta, falha.tentativas],
     );
     return rows[0] ? paraTicket(rows[0]) : undefined;
+  }
+
+  async enviarParaFila(id: number, agendamento: AgendamentoFila): Promise<Ticket | undefined> {
+    const { rows } = await this.pool.query<LinhaTicket>(
+      `UPDATE tickets
+          SET status = 'aguardando_ia', erro_ia = $2, tentativas_ia = tentativas_ia + $3,
+              tentativas_fila = $4, proxima_tentativa_em = $5, atualizado_em = now()
+        WHERE id = $1
+        RETURNING *`,
+      [id, agendamento.erro, agendamento.chamadas, agendamento.tentativasFila, agendamento.proximaTentativaEm],
+    );
+    return rows[0] ? paraTicket(rows[0]) : undefined;
+  }
+
+  async listarParaProcessar(agora: Date, recebidoAntesDe: Date, limite: number): Promise<Ticket[]> {
+    const { rows } = await this.pool.query<LinhaTicket>(
+      `SELECT * FROM tickets
+        WHERE (status = 'aguardando_ia' AND proxima_tentativa_em <= $1)
+           OR (status = 'recebido' AND criado_em <= $2)
+        ORDER BY COALESCE(proxima_tentativa_em, criado_em), id
+        LIMIT $3`,
+      [agora, recebidoAntesDe, limite],
+    );
+    return rows.map(paraTicket);
+  }
+
+  async contarAguardandoIa(): Promise<number> {
+    const { rows } = await this.pool.query<{ total: number }>(
+      "SELECT COUNT(*)::int AS total FROM tickets WHERE status = 'aguardando_ia'",
+    );
+    return rows[0].total;
   }
 
   async atualizarStatus(id: number, status: StatusTicket): Promise<Ticket | undefined> {

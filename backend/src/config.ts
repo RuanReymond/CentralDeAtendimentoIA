@@ -35,6 +35,8 @@ export const config = {
     filaMaxTentativas: inteiroPositivo(process.env.IA_FILA_MAX_TENTATIVAS, 8),
     filaIdadeMaxMs: inteiroPositivo(process.env.IA_FILA_IDADE_MAX_MS, 600_000),
     recuperarRecebidoAposMs: inteiroPositivo(process.env.IA_RECUPERAR_APOS_MS, 60_000),
+    geminiApiKey: process.env.GEMINI_API_KEY?.trim() || undefined,
+    geminiModel: process.env.GEMINI_MODEL?.trim() || "",
     mockModo: process.env.IA_MOCK_MODO || "normal",
     mockLatenciaMs: Number(process.env.IA_MOCK_LATENCIA_MS ?? 300),
   },

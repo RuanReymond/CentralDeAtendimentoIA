@@ -1,9 +1,9 @@
 # Backend — Central de Atendimento com IA
 
-API em Node.js + TypeScript + Express. Na etapa atual (7/10) ela recebe tickets, guarda tudo no PostgreSQL,
-classifica cada mensagem com um **provedor de IA simulado**, valida a resposta e **continua funcionando
-quando a IA cai**: tenta de novo com espera crescente, para de insistir com um circuit breaker e deixa os
-tickets numa fila que é processada sozinha quando a IA volta.
+API em Node.js + TypeScript + Express. Na etapa atual (8/10) ela recebe tickets, guarda tudo no PostgreSQL,
+classifica cada mensagem com um **provedor de IA simulado** ou com **Gemini**, valida a resposta e
+**continua funcionando quando a IA cai**: tenta de novo com espera crescente, para de insistir com um circuit
+breaker e deixa os tickets numa fila que é processada sozinha quando a IA volta.
 
 ## Requisitos
 - Node.js 20 ou superior
@@ -73,9 +73,12 @@ FECHADO --(N falhas de comunicação seguidas)--> ABERTO --(passou o tempo de es
 ```
 Só falhas de comunicação contam. Uma resposta com conteúdo inválido prova que a IA está no ar, então não abre o circuito.
 
-## Provedor de IA simulado
-O provedor é escolhido por `IA_PROVIDER` (por enquanto só existe `mock`). Ele classifica por palavras-chave e
-imita os problemas de uma IA de verdade. O modo vem de `IA_MOCK_MODO` no `.env`:
+## Provedores de IA
+O provedor é escolhido por `IA_PROVIDER`: `mock` (padrão) ou `gemini`.
+
+### Provedor de IA simulado
+No modo `mock`, ele classifica por palavras-chave e imita os problemas de uma IA de verdade.
+O modo vem de `IA_MOCK_MODO` no `.env`:
 
 | Modo | O que simula | Resultado |
 |---|---|---|
@@ -93,10 +96,39 @@ Com um número, a IA erra só nas primeiras chamadas: `Meu pedido atrasou [falha
 **Queda da IA (para ver o circuit breaker e a fila):** use os botões "Simular queda da IA" e "Restaurar IA" no painel,
 ou as rotas `/ia/simulacao/queda`. Enquanto durar a queda, TODAS as chamadas falham, qualquer que seja a mensagem.
 
+### Gemini real
+`GeminiProvider` implementa exatamente `AiProvider`, usando `@google/genai`. Não há mudança no frontend, banco,
+validação, retry, circuit breaker ou fila.
+
+Para testar numa conta com cota gratuita:
+
+1. Criar chave no Google AI Studio, sem colar o valor em Git ou chat.
+2. No `.env` **local** do backend, definir `GEMINI_API_KEY`, `GEMINI_MODEL` e `IA_PROVIDER=gemini`.
+   Modelo recomendado para teste, quando disponível na conta: `gemini-3.5-flash-lite`.
+3. Rodar `npm test`, `npm run typecheck`, `npm run db:migrate` e `npm run dev`.
+4. Enviar mensagens fictícias pelo chat e conferir `aguardando_revisao`, `classificacao_manual`, `aguardando_ia`,
+   `erroIa`, `respostaBrutaIa`, `tentativasIa`, `tentativasFila` e `GET /ia/status`.
+5. Voltar para `IA_PROVIDER=mock` e apagar a chave local se não for mais usá-la; nunca copiar a chave para o frontend.
+
+O provedor pede JSON estruturado com `categoria`, `prioridade`, `assunto`, `respostaSugerida`; categorias e prioridades
+vêm dos contratos já existentes. O backend remove markdown/texto em volta se possível, normaliza valores seguros,
+valida com Zod e reenvia resposta + erro em até 2 retentativas. Resposta inválida persistente vai para
+`classificacao_manual`. Timeout, rede, quota/429, erro 5xx e indisponibilidade seguem `aguardando_ia`, backoff,
+circuit breaker e fila; **não há fallback silencioso para o mock**. Mensagem do cliente e resposta anterior são tratadas
+como dado não confiável; nenhuma instrução dentro delas substitui as regras do sistema. `AbortSignal` é repassado ao
+SDK. Erros são convertidos em `ErroProvedor`, preservando `status` quando disponível; a chave não deve aparecer em
+mensagens de erro ou logs.
+
+O plano Gemini gratuito, disponibilidade e modelos mudam; confirme no Google AI Studio. Dados em contas gratuitas
+podem ser usados para melhorar produtos Google conforme os termos vigentes; use apenas dados permitidos. A categoria
+encaminha ao `departamentos.codigo`; não há envio externo por e-mail/Slack/ticket externo nesta etapa.
+
 ## Variáveis de ambiente da IA
 | Variável | Padrão | O que controla |
 |---|---|---|
-| `IA_PROVIDER` | `mock` | qual provedor usar |
+| `IA_PROVIDER` | `mock` | qual provedor usar: `mock` ou `gemini` |
+| `GEMINI_API_KEY` | — | chave Gemini; somente `.env` local/secret store; nunca frontend ou repositório |
+| `GEMINI_MODEL` | — | nome do modelo Gemini; ex. `gemini-3.5-flash-lite`, se disponível com cota gratuita |
 | `IA_MOCK_MODO` | `normal` | comportamento da IA simulada |
 | `IA_MOCK_LATENCIA_MS` | `300` | demora da IA simulada |
 | `IA_TIMEOUT_MS` | `8000` | tempo máximo esperando a IA em cada chamada |
@@ -121,6 +153,22 @@ ou as rotas `/ia/simulacao/queda`. Enquanto durar a queda, TODAS as chamadas fal
 O mesmo contrato vale em três lugares: constantes em `tickets/ticket.types.ts`, schema Zod da IA em
 `ai/ai.schema.ts` e restrições do banco em `db/migrations/001_inicial.sql`.
 
+### Comparação verificada: mock × Gemini (2026-12-07)
+Teste local com **mensagens fictícias**, mesmo conjunto de 9 cenários, `maxRetentativas=2`, `retentativasRede=0`,
+timeout 30 s. Modelo Gemini `gemini-3.5-flash-lite`. Não é benchmark estatístico.
+
+- **Contrato:** mock 9/9 e Gemini 9/9 válidos; Gemini usou 1 chamada nos cenários desta amostra.
+- **Categoria:** concordância com mock em 8/9. Em `Vocês têm vaga de estágio?`, mock usou `outros`, Gemini `comercial`.
+- **Prioridade:** não exige igualdade com mock; contrato válido e adequação semântica exigem revisão humana.
+- **Assunto / resposta:** Gemini tendeu a resumos e respostas mais completas; ainda é preciso verificar verdade,
+  promessa, privacidade, tom e informação faltante. Nada é enviado ao cliente sem revisão.
+- **Latência observada:** aproximadamente 1–10,4 s por ticket nesta execução, variando por cenário; não mede produção.
+- **Cenários já verificados no mock + testes controlados:** `json_quebrado`, `campo_faltando`, `categoria_inventada`,
+  `prioridade_invalida`, `resposta_vazia`, `markdown`, `texto_extra`, `valores_formatados`, `timeout`, `indisponivel`,
+  circuit breaker e fila. `markdown`, `texto_extra`, `valores_formatados` são aceitos sem nova chamada;
+  invalidação persistente usa 3 chamadas; falha de comunicação segue fila. Este teste real não precisou gerar
+  resposta inválida do Gemini; injeção inválida no `GeminiProvider` está coberta em teste unitário.
+
 ## Limitações conhecidas
 - **Uma instância só.** O controle de "ticket em processamento" e o estado do circuit breaker ficam na memória do
   processo. Com várias instâncias seria preciso travar os tickets no banco e compartilhar o estado do circuito.
@@ -136,6 +184,7 @@ src/
 │   ├── ai.provider.ts           interface que toda IA implementa
 │   ├── ai.schema.ts             contrato Zod do JSON da IA
 │   ├── mock.provider.ts         IA simulada: modos de falha e queda simulada
+│   ├── gemini.provider.ts       IA real Gemini com saída estruturada
 │   ├── provider.factory.ts      escolhe o provedor pela configuração
 │   ├── validar-resposta.ts      limpeza do texto, normalização e validação
 │   ├── espera.ts                espera crescente (backoff exponencial com sorteio)

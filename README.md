@@ -36,7 +36,7 @@ flowchart LR
 
 O ticket é gravado **antes** de qualquer chamada à IA, então o cliente nunca perde a mensagem,
 mesmo que a IA esteja fora do ar: o ticket espera na fila e é processado sozinho quando ela volta.
-Hoje a IA é um provedor simulado, que pode falhar de propósito; a IA real entra na etapa 8.
+O padrão é um provedor simulado, que pode falhar de propósito. A **etapa 8** acrescenta `GeminiProvider`, pela mesma interface, com `IA_PROVIDER=gemini`; o modo `mock` continua disponível para comparação e testes.
 
 ## Status do projeto
 
@@ -47,7 +47,7 @@ Hoje a IA é um provedor simulado, que pode falhar de propósito; a IA real entr
 - [x] 5. Serviço de IA com provedor simulado (que pode falhar de propósito)
 - [x] 6. Validação da resposta e tratamento de resposta inválida
 - [x] 7. API da IA indisponível: timeout, retentativas, circuit breaker e fila
-- [ ] 8. IA real gratuita (Gemini) usando a mesma interface
+- [x] 8. IA real gratuita (Gemini) usando a mesma interface
 - [ ] 9. Revisão humana: aprovar, editar ou descartar a resposta sugerida
 - [ ] 10. Testes dos cenários de falha, documentação e deploy da demonstração
 
@@ -60,7 +60,7 @@ Hoje a IA é um provedor simulado, que pode falhar de propósito; a IA real entr
 | Validação | Zod |
 | Banco de dados | PostgreSQL (Neon na nuvem ou Docker local) |
 | Testes | Vitest e Supertest |
-| IA | provedor simulado por enquanto; depois uma IA gratuita (Gemini) |
+| IA | `MockProvider` + `GeminiProvider` (`@google/genai`); provedor por `IA_PROVIDER` |
 
 ## Estrutura do repositório
 

@@ -9,10 +9,12 @@ export const STATUS_TICKET = [
   "classificacao_manual",
   "respondido",
 ] as const;
+export const REVISAO_ACOES = ["aprovado", "editado", "descartado"] as const;
 
 export type Categoria = (typeof CATEGORIAS)[number];
 export type Prioridade = (typeof PRIORIDADES)[number];
 export type StatusTicket = (typeof STATUS_TICKET)[number];
+export type RevisaoAcao = (typeof REVISAO_ACOES)[number];
 
 // Categoria, prioridade, assunto e resposta sugerida ficam nulos até a IA entrar (etapas 5 e 6).
 export interface Ticket {
@@ -21,7 +23,11 @@ export interface Ticket {
   categoria: Categoria | null;
   prioridade: Prioridade | null;
   assunto: string | null;
-  respostaSugerida: string | null;
+  respostaSugerida: string | null; // sugestão original da IA; nunca é sobrescrita pela revisão
+  respostaFinal: string | null; // resposta aprovada ou editada por um funcionário
+  revisaoAcao: RevisaoAcao | null;
+  revisadoEm: string | null; // ISO 8601
+  sugestaoAlterada: boolean; // sugestão editada com mudança ou descartada
   status: StatusTicket;
   criadoEm: string; // ISO 8601
   tentativasIa: number; // quantas vezes a IA foi chamada para este ticket
@@ -49,6 +55,16 @@ export interface FalhaClassificacao {
   erro: string;
   respostaBruta: string | null;
   tentativas: number;
+}
+
+// Revisão humana de uma resposta sugerida pela IA.
+export interface RegistrarRevisao {
+  respostaFinal: string | null;
+  revisaoAcao: RevisaoAcao;
+  revisadoEm: Date;
+  sugestaoAlterada: boolean;
+  status: "respondido" | "classificacao_manual";
+  erroIa: string | null;
 }
 
 // O que se guarda quando a IA está indisponível e o ticket espera na fila.

@@ -132,8 +132,62 @@ describe.skipIf(!url)("PgTicketRepository (PostgreSQL real)", () => {
 
   it("aplica as migrações uma única vez e novos tickets começam com 0 tentativas", async () => {
     const { rows } = await pool.query<{ nome: string }>("SELECT nome FROM _migracoes ORDER BY nome");
-    expect(rows.map((r) => r.nome)).toEqual(["001_inicial.sql", "002_resposta_bruta_ia.sql", "003_fila_ia.sql"]);
+    expect(rows.map((r) => r.nome)).toEqual(["001_inicial.sql", "002_resposta_bruta_ia.sql", "003_fila_ia.sql", "004_revisao_humana.sql"]);
     expect((await repo.criar({ mensagem: "novo" })).tentativasIa).toBe(0);
+  });
+
+  it("atualizarCategoria troca categoria/setor sem apagar resposta nem revisão", async () => {
+    const criado = await repo.criar({ mensagem: "categoria para revisar" });
+    await repo.aplicarClassificacao(
+      criado.id,
+      { categoria: "outros", prioridade: "media", assunto: "Ajuda", respostaSugerida: "Resposta da IA" },
+      1,
+    );
+    await repo.registrarRevisao(criado.id, {
+      respostaFinal: "Resposta final",
+      revisaoAcao: "editado",
+      revisadoEm: new Date(),
+      sugestaoAlterada: true,
+      status: "respondido",
+      erroIa: null,
+    });
+
+    const atualizado = await repo.atualizarCategoria(criado.id, "entrega");
+    expect(atualizado).toMatchObject({
+      categoria: "entrega",
+      respostaSugerida: "Resposta da IA",
+      respostaFinal: "Resposta final",
+      revisaoAcao: "editado",
+      sugestaoAlterada: true,
+      status: "respondido",
+    });
+  });
+
+  it("registrarRevisao guarda ação, resposta final, alteração e preserva sugestão original", async () => {
+    const criado = await repo.criar({ mensagem: "resposta para revisar" });
+    await repo.aplicarClassificacao(
+      criado.id,
+      { categoria: "suporte_tecnico", prioridade: "media", assunto: "Ajuda", respostaSugerida: "Resposta da IA" },
+      1,
+    );
+
+    const revisado = await repo.registrarRevisao(criado.id, {
+      respostaFinal: "Resposta alterada pelo funcionário",
+      revisaoAcao: "editado",
+      revisadoEm: new Date("2026-12-08T12:00:00.000Z"),
+      sugestaoAlterada: true,
+      status: "respondido",
+      erroIa: null,
+    });
+
+    expect(revisado).toMatchObject({
+      respostaSugerida: "Resposta da IA",
+      respostaFinal: "Resposta alterada pelo funcionário",
+      revisaoAcao: "editado",
+      revisadoEm: "2026-12-08T12:00:00.000Z",
+      sugestaoAlterada: true,
+      status: "respondido",
+    });
   });
 
   it("enviarParaFila coloca o ticket em 'aguardando_ia' e soma as chamadas feitas à IA", async () => {

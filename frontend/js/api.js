@@ -67,3 +67,20 @@ function criarTicket(mensagem) {
     body: JSON.stringify({ mensagem })
   });
 }
+
+// Revisão humana: ajustar categoria; aprovar, editar ou descartar resposta sugerida.
+function alterarCategoria(id, categoria) {
+  return requisicao(`/tickets/${id}/categoria`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ categoria })
+  });
+}
+
+function revisarSugestao(id, revisao) {
+  return requisicao(`/tickets/${id}/revisao`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(revisao)
+  });
+}

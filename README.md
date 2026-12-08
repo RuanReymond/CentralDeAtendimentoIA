@@ -31,7 +31,7 @@ flowchart LR
   M --> D
   Q --> D
   D --> P[Painel de acompanhamento]
-  P --> F[Funcionário revisa a resposta sugerida]
+  P --> F[Funcionário aprova, edita ou descarta]
 ```
 
 O ticket é gravado **antes** de qualquer chamada à IA, então o cliente nunca perde a mensagem,
@@ -48,7 +48,7 @@ O padrão é um provedor simulado, que pode falhar de propósito. A **etapa 8** 
 - [x] 6. Validação da resposta e tratamento de resposta inválida
 - [x] 7. API da IA indisponível: timeout, retentativas, circuit breaker e fila
 - [x] 8. IA real gratuita (Gemini) usando a mesma interface
-- [ ] 9. Revisão humana: aprovar, editar ou descartar a resposta sugerida
+- [x] 9. Revisão: categoria, aprovar, editar ou descartar resposta; lista de pendentes/`outros`/sem resposta
 - [ ] 10. Testes dos cenários de falha, documentação e deploy da demonstração
 
 ## Tecnologias
@@ -125,7 +125,11 @@ circuit breaker abre (faixa vermelha no painel) e a IA deixa de ser chamada. Cli
 faz uma chamada de teste, fecha, e a fila classifica os tickets sozinha.
 
 No painel, clique no assunto de um ticket para ver a resposta sugerida e, nos que falharam, o motivo e a
-última resposta bruta da IA. A lista completa de modos está em `backend/README.md`.
+última resposta bruta da IA. A seção **Revisão** lista casos sem categoria, com categoria `outros` ou sem
+mensagem para responder. Abaixo, **Revisado pela IA** mostra a lista geral, com filtro de prioridade.
+Ao abrir um caso, você pode trocar a **categoria**; tickets `aguardando_revisao`
+têm **Aprovar**, **Editar**, **Descartar**; a sugestão original é preservada, a resposta aprovada/editada
+vai para `respostaFinal`. A lista completa de modos está em `backend/README.md`.
 
 ## Contrato de dados
 

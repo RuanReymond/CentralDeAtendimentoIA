@@ -4,6 +4,7 @@ import { criarIaRouter } from "./ai/ia.routes";
 import type { ServicoIa } from "./ai/servico-ia";
 import { config } from "./config";
 import { rotaNaoEncontrada, tratarErros } from "./middlewares/error-handler";
+import { criarRevisaoRouter } from "./revisao/revisao.routes";
 import { InMemoryTicketRepository, type TicketRepository } from "./tickets/ticket.repository";
 import { criarTicketRouter } from "./tickets/ticket.routes";
 
@@ -20,6 +21,7 @@ export function createApp(repo: TicketRepository = new InMemoryTicketRepository(
   });
 
   app.use("/tickets", criarTicketRouter(repo, servicoIa?.classificar));
+  app.use(criarRevisaoRouter(repo));
   if (servicoIa) app.use("/ia", criarIaRouter(servicoIa));
 
   app.use(rotaNaoEncontrada);

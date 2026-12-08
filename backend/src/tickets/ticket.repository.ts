@@ -1,8 +1,10 @@
 import type {
   AgendamentoFila,
+  Categoria,
   DadosClassificacao,
   FalhaClassificacao,
   NovoTicket,
+  RegistrarRevisao,
   StatusTicket,
   Ticket,
 } from "./ticket.types";
@@ -25,6 +27,8 @@ export interface TicketRepository {
   listarParaProcessar(agora: Date, recebidoAntesDe: Date, limite: number): Promise<Ticket[]>;
   contarAguardandoIa(): Promise<number>;
   atualizarStatus(id: number, status: StatusTicket): Promise<Ticket | undefined>;
+  atualizarCategoria(id: number, categoria: Categoria): Promise<Ticket | undefined>;
+  registrarRevisao(id: number, revisao: RegistrarRevisao): Promise<Ticket | undefined>;
 }
 
 // Versão em memória: os dados somem quando o servidor reinicia.
@@ -40,6 +44,10 @@ export class InMemoryTicketRepository implements TicketRepository {
       prioridade: null,
       assunto: null,
       respostaSugerida: null,
+      respostaFinal: null,
+      revisaoAcao: null,
+      revisadoEm: null,
+      sugestaoAlterada: false,
       status: "recebido",
       criadoEm: new Date().toISOString(),
       tentativasIa: 0,
@@ -64,6 +72,10 @@ export class InMemoryTicketRepository implements TicketRepository {
   async aplicarClassificacao(id: number, dados: DadosClassificacao, tentativas: number): Promise<Ticket | undefined> {
     return this.alterar(id, (t) => ({
       ...dados,
+      respostaFinal: null,
+      revisaoAcao: null,
+      revisadoEm: null,
+      sugestaoAlterada: false,
       status: "aguardando_revisao",
       tentativasIa: t.tentativasIa + tentativas,
       erroIa: null,
@@ -75,6 +87,10 @@ export class InMemoryTicketRepository implements TicketRepository {
   async enviarParaClassificacaoManual(id: number, falha: FalhaClassificacao): Promise<Ticket | undefined> {
     return this.alterar(id, (t) => ({
       status: "classificacao_manual",
+      respostaFinal: null,
+      revisaoAcao: null,
+      revisadoEm: null,
+      sugestaoAlterada: false,
       tentativasIa: t.tentativasIa + falha.tentativas,
       erroIa: falha.erro,
       respostaBrutaIa: falha.respostaBruta,
@@ -111,6 +127,28 @@ export class InMemoryTicketRepository implements TicketRepository {
 
   async atualizarStatus(id: number, status: StatusTicket): Promise<Ticket | undefined> {
     return this.alterar(id, () => ({ status }));
+  }
+
+  async atualizarCategoria(id: number, categoria: Categoria): Promise<Ticket | undefined> {
+    return this.alterar(id, () => ({ categoria }));
+  }
+
+  async registrarRevisao(id: number, revisao: RegistrarRevisao): Promise<Ticket | undefined> {
+    const posicao = this.tickets.findIndex((ticket) => ticket.id === id);
+    if (posicao === -1 || this.tickets[posicao].status !== "aguardando_revisao") return undefined;
+
+    this.tickets[posicao] = {
+      ...this.tickets[posicao],
+      respostaFinal: revisao.respostaFinal,
+      revisaoAcao: revisao.revisaoAcao,
+      revisadoEm: revisao.revisadoEm.toISOString(),
+      sugestaoAlterada: revisao.sugestaoAlterada,
+      status: revisao.status,
+      erroIa: revisao.erroIa,
+      respostaBrutaIa: null,
+      proximaTentativaEm: null,
+    };
+    return { ...this.tickets[posicao] };
   }
 
   private alterar(id: number, mudancas: (atual: Ticket) => Partial<Ticket>): Ticket | undefined {

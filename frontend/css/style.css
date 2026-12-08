@@ -121,3 +121,24 @@ tr.detalhe td { background: #F7F9FB; }
 .status-ia.aberto { border-left-color: var(--urgente); background: #FDF2F2; }
 .acoes-ia { display: inline-flex; gap: .5rem; }
 .acoes-ia .secundario { padding: .3rem .7rem; font-size: .85rem; }
+
+/* Etapa 9: revisão humana da resposta sugerida */
+.nota-revisao { margin: 0; color: var(--tinta-suave); font-size: .82rem; }
+.revisao-categoria { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; }
+.revisao-categoria label { width: 100%; font-size: .85rem; color: var(--tinta-suave); }
+.categoria-select { flex: 1; min-width: 160px; padding: .4rem .6rem; border: 1px solid var(--linha); border-radius: 8px; background: var(--superficie); color: var(--tinta); }
+.revisao-categoria .nota { width: 100%; margin: 0; color: var(--tinta-suave); font-size: .82rem; }
+.revisao-humana { display: grid; gap: .55rem; margin-top: .8rem; }
+.revisao-humana .nota { display: block; margin: 0; color: var(--tinta-suave); font-size: .85rem; }
+.review-actions { display: flex; flex-wrap: wrap; gap: .5rem; }
+.review-actions button { padding: .4rem .85rem; border-radius: 8px; cursor: pointer; font-weight: 500; }
+.review-actions button:disabled { opacity: .55; cursor: not-allowed; }
+.botao-primario { border: 1px solid var(--acento); background: var(--acento); color: #fff; }
+.botao-primario:hover { background: #0F2438; }
+.botao-secundario { border: 1px solid var(--linha); background: var(--superficie); color: var(--tinta); }
+.botao-perigo { border: 1px solid var(--urgente); background: var(--superficie); color: var(--urgente); }
+.revisao-editor {
+  width: 100%; min-height: 7rem; resize: vertical; padding: .6rem .8rem;
+  border: 1px solid var(--linha); border-radius: 8px; background: var(--superficie); color: var(--tinta);
+}
+.resposta-final { margin: 0; }

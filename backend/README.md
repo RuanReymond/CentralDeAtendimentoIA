@@ -1,9 +1,10 @@
 # Backend — Central de Atendimento com IA
 
-API em Node.js + TypeScript + Express. Na etapa atual (8/10) ela recebe tickets, guarda tudo no PostgreSQL,
+API em Node.js + TypeScript + Express. Na etapa atual (9/10) ela recebe tickets, guarda tudo no PostgreSQL,
 classifica cada mensagem com um **provedor de IA simulado** ou com **Gemini**, valida a resposta e
 **continua funcionando quando a IA cai**: tenta de novo com espera crescente, para de insistir com um circuit
-breaker e deixa os tickets numa fila que é processada sozinha quando a IA volta.
+breaker e deixa os tickets numa fila que é processada sozinha quando a IA volta. Tickets com resposta válida
+aguardam **revisão humana**: aprovar, editar ou descartar, com métrica de sugestões alteradas.
 
 ## Requisitos
 - Node.js 20 ou superior
@@ -35,6 +36,9 @@ Sem `DATABASE_URL` no `.env`, o servidor usa armazenamento em memória (os dados
 | POST | `/tickets` | cria um ticket. Corpo: `{ "mensagem": "texto" }` (1 a 2000 caracteres) |
 | GET | `/tickets` | lista os tickets, do mais recente para o mais antigo |
 | GET | `/tickets/:id` | busca um ticket |
+| POST | `/tickets/:id/categoria` | humano troca `categoria`; body `{ "categoria": "entrega" }`; valores permitidos: `financeiro`, `suporte_tecnico`, `comercial`, `entrega`, `outros` |
+| POST | `/tickets/:id/revisao` | revisão humana: `{ "acao": "aprovar" }`, `{ "acao": "editar", "respostaFinal": "..." }` ou `{ "acao": "descartar" }` |
+| GET | `/revisao/metricas` | sugestões revisadas/alteradas, breakdown e percentuais |
 | GET | `/ia/status` | situação da IA: estado do circuit breaker e quantos tickets esperam na fila |
 | POST | `/ia/simulacao/queda` | **só com a IA simulada.** Derruba a IA por um tempo. Corpo: `{ "segundos": 30 }` (1 a 600), opcional `"tipo": "indisponivel"` ou `"timeout"` |
 | DELETE | `/ia/simulacao/queda` | **só com a IA simulada.** Restaura a IA |
@@ -45,6 +49,7 @@ Erros seguem o formato `{ "erro": "codigo", ... }`: `dados_invalidos` e `json_in
 Campos do ticket: `id`, `mensagem`, `categoria`, `prioridade`, `assunto`, `respostaSugerida`, `status`, `criadoEm` e, sobre a IA:
 `tentativasIa` (chamadas feitas no total), `erroIa` (por que falhou ou por que espera), `respostaBrutaIa` (última resposta
 recebida, só guardada quando falha), `tentativasFila` (quantas vezes entrou na fila) e `proximaTentativaEm` (quando a fila tenta de novo).
+Revisão humana: `respostaFinal`, `revisaoAcao`, `revisadoEm`, `sugestaoAlterada`; `respostaSugerida` preserva a sugestão original.
 
 ## Como um ticket é processado
 1. `POST /tickets` salva o ticket com status `recebido` e **responde na hora** ao cliente.
@@ -143,6 +148,94 @@ encaminha ao `departamentos.codigo`; não há envio externo por e-mail/Slack/tic
 | `IA_FILA_IDADE_MAX_MS` | `600000` | quanto um ticket pode esperar no total (10 min) |
 | `IA_RECUPERAR_APOS_MS` | `60000` | quando um ticket parado em `recebido` é retomado |
 
+## Revisão
+
+Quando a IA devolve resposta válida, o ticket fica `aguardando_revisao`. O funcionário vê a mensagem original,
+classificação, prioridade, setor, **resposta original da IA** e ações de revisão. A sugestão só vira resposta
+aprovada depois da decisão humana; não há envio externo automático.
+
+### Categoria
+
+Ao abrir qualquer caso, o funcionário pode selecionar ou alterar `categoria`, inclusive `outros`, mesmo que a IA
+já tenha classificado. Endpoint `POST /tickets/:id/categoria`, body `{ "categoria": "entrega" }`.
+Só são aceitos `financeiro`, `suporte_tecnico`, `comercial`, `entrega`, `outros`. Categoria inválida → `400`;
+ticket inexistente → `404`. Mudança atualiza `atualizado_em` e o setor derivado (`departamentos.codigo`), sem
+alterar status, prioridade, resposta sugerida, resposta final, revisão ou `sugestaoAlterada`.
+
+### `POST /tickets/:id/revisao`
+
+Só aceita tickets `aguardando_revisao` com `respostaSugerida`. A resposta original **nunca é sobrescrita**;
+ela permanece em `respostaSugerida`. A resposta aprovada/editada vai para `respostaFinal`.
+
+```json
+{ "acao": "aprovar" }
+```
+
+```json
+{ "acao": "editar", "respostaFinal": "Texto revisado pelo funcionário" }
+```
+
+```json
+{ "acao": "descartar" }
+```
+
+**Aprovar**
+- `respostaFinal = respostaSugerida`;
+- `revisaoAcao = aprovado`;
+- `sugestaoAlterada = false`;
+- `status = respondido`.
+
+**Editar**
+- `respostaFinal`: texto obrigatório, 1–1500 caracteres;
+- `revisaoAcao = editado`;
+- `sugestaoAlterada = respostaFinal != respostaSugerida`, comparando após remover espaços nas pontas;
+- `sugestaoAlterada=false` quando o texto permanece igual; mesmo nesse caso `revisaoAcao=editado`;
+- `status = respondido`.
+
+**Descartar**
+- `respostaFinal = null`;
+- `revisaoAcao = descartado`;
+- `sugestaoAlterada = true`;
+- `respostaSugerida` original permanece para auditoria;
+- `status = classificacao_manual`, com `erroIa = sugestao_descartada`; **o ticket não é cancelado**;
+- funcionário pode atender/classificar manualmente, mas não reabrir esta revisão por este endpoint.
+
+Em aprovar/editar, `erroIa`, `respostaBrutaIa`, `proximaTentativaEm` são limpos. `revisadoEm` recebe data/hora.
+Campos adicionais `respostaFinal`, `revisaoAcao`, `revisadoEm`, `sugestaoAlterada`.
+IDs inválidos → `400`; inexistentes → `404`; status incompatível → `409 revisao_nao_disponivel`; entrada inválida → `400 dados_invalidos`.
+
+### `GET /revisao/metricas`
+
+Conta somente sugestões já revisadas (`revisaoAcao != null`), incluindo aprovadas, editadas e descartadas.
+**Sugestões alteradas** = `sugestaoAlterada = true`; na implementação atual são sugestões **editadas com mudança + descartadas**.
+Clicar em editar sem alterar o texto não conta como alterada. **Percentual alteradas** =
+`sugestoesAlteradas / sugestoesRevisadas * 100`, arredondado a uma casa; zero revisadas → `0`.
+
+```json
+{
+  "sugestoesRevisadas": 3,
+  "sugestoesAlteradas": 2,
+  "sugestoesAprovadasSemAlteracao": 1,
+  "sugestoesEditadas": 1,
+  "sugestoesEditadasComMudanca": 1,
+  "sugestoesDescartadas": 1,
+  "percentualAlteradas": 66.7,
+  "percentualEditadas": 33.3,
+  "percentualDescartadas": 33.3
+}
+```
+
+No exemplo, `sugestoesRevisadas=3`, `sugestoesAlteradas=2`. `sugestoesEditadas` conta também edição sem
+mudança quando ela ocorre; nesse caso `sugestoesEditadasComMudanca` não aumenta. `percentualEditadas` e
+`percentualDescartadas` são secundários; a métrica pedida é `percentualAlteradas`.
+
+No painel, a seção **Revisão** lista somente tickets **sem categoria**, com categoria **`outros`**, ou **sem mensagem
+para responder** (`respostaSugerida` e `respostaFinal` vazias). Os filtros de categoria/prioridade existentes
+filtram adicionalmente essa lista. Sem mensagem para responder não impede alterar a categoria. Abaixo, a lista
+**Revisado pela IA** mostra todos os tickets, com filtro de prioridade próprio. Abra o ticket, ajuste **Categoria**
+e **Salvar categoria**; quando houver resposta sugerida em `aguardando_revisao`, use **Aprovar**, **Editar**,
+**Descartar**. Em **Editar**, altere o texto e clique **Salvar edição**.
+
 ## Contrato de dados
 | Campo | Valores permitidos |
 |---|---|
@@ -196,7 +289,7 @@ src/
 │   └── ia.routes.ts             rotas /ia (status e simulação de queda)
 ├── db/
 │   ├── pool.ts, migrar.ts       conexão e migrações
-│   ├── migrations/              001_inicial, 002_resposta_bruta_ia, 003_fila_ia
+│   ├── migrations/              001_inicial, 002_resposta_bruta_ia, 003_fila_ia, 004_revisao_humana
 │   └── pg-ticket.repository.ts
 ├── middlewares/error-handler.ts
 └── tickets/                     tipos, schema de entrada, repositório em memória, rotas

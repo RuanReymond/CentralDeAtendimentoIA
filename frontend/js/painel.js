@@ -11,6 +11,8 @@ let carregando = false;
 let temporizador = null;
 let filtroCategoria = "todas";
 const abertos = new Set();
+const editando = new Map(); // lista:id -> rascunho da resposta em edição
+const REVISAO_LABELS = { aprovado: "Aprovado", editado: "Editado", descartado: "Descartado" };
 
 // ---------- utilitários ----------
 function criar(tag, classe, texto) {
@@ -56,6 +58,137 @@ function mostrarVazio(texto) {
   v.textContent = texto;
 }
 
+function sincronizarRascunhos() {
+  document.querySelectorAll("[data-review-editor]").forEach((editor) => {
+    const chaveRevisao = editor.dataset.reviewEditor;
+    if (chaveRevisao && editando.has(chaveRevisao)) editando.set(chaveRevisao, editor.value);
+  });
+}
+
+async function executarRevisao(id, revisao, chaveRevisao = String(id)) {
+  try {
+    await revisarSugestao(id, revisao);
+    editando.delete(chaveRevisao);
+    mostrarStatus("Revisão registrada.", false);
+    await atualizar();
+  } catch (erro) {
+    mostrarStatus(erro.message, true);
+  }
+}
+
+async function executarCategoria(id, categoria) {
+  try {
+    await alterarCategoria(id, categoria);
+    mostrarStatus("Categoria atualizada.", false);
+    await atualizar();
+  } catch (erro) {
+    mostrarStatus(erro.message, true);
+  }
+}
+
+function botaoRevisao(texto, classe, aoClicar) {
+  const botao = criar("button", classe, texto);
+  botao.type = "button";
+  botao.addEventListener("click", aoClicar);
+  return botao;
+}
+
+function renderRevisaoCategoria(t, prefixo = "") {
+  const bloco = criar("div", "revisao-categoria");
+  const idCampo = `${prefixo}categoria-ticket-${t.id}`;
+  const rotulo = criar("label", "", "Categoria");
+  rotulo.htmlFor = idCampo;
+
+  const seletor = criar("select", "categoria-select");
+  seletor.id = idCampo;
+  seletor.setAttribute("aria-label", "Categoria do ticket");
+
+  if (!t.categoria) {
+    const vazio = criar("option", "", "Sem categoria");
+    vazio.value = "";
+    seletor.appendChild(vazio);
+  }
+
+  Object.entries(CATEGORIAS).forEach(([chave, meta]) => {
+    const opcao = criar("option", "", meta.nome);
+    opcao.value = chave;
+    seletor.appendChild(opcao);
+  });
+  seletor.value = t.categoria && CATEGORIAS[t.categoria] ? t.categoria : "";
+
+  const salvar = botaoRevisao("Salvar categoria", "botao-secundario", async () => {
+    if (!seletor.value || !CATEGORIAS[seletor.value]) {
+      mostrarStatus("Escolha uma categoria válida.", true);
+      return;
+    }
+    await executarCategoria(t.id, seletor.value);
+  });
+
+  const meta = CATEGORIAS[t.categoria];
+  const setor = criar("small", "nota", meta ? `Setor: ${meta.depto}` : "Setor: ainda não definido");
+  bloco.append(rotulo, seletor, salvar, setor);
+  return bloco;
+}
+
+function renderRevisaoHumana(t, prefixo = "") {
+  const revisao = criar("div", "revisao-humana");
+  const chaveRevisao = `${prefixo}${t.id}`;
+
+  revisao.append(renderRevisaoCategoria(t, prefixo));
+
+  if (t.revisaoAcao) {
+    revisao.append(criar("small", "nota", `Revisão: ${REVISAO_LABELS[t.revisaoAcao] || t.revisaoAcao}`));
+  }
+
+  if (t.revisaoAcao === "descartado") {
+    revisao.append(criar("p", "nota", "Sugestão descartada. A resposta original da IA fica preservada acima para auditoria; encaminhe para classificação manual."));
+  }
+
+  if (t.status !== "aguardando_revisao") return revisao;
+  if (!t.respostaSugerida) return revisao;
+
+  if (editando.has(chaveRevisao)) {
+    const editor = criar("textarea", "revisao-editor", "");
+    editor.value = editando.get(chaveRevisao) || "";
+    editor.rows = 5;
+    editor.maxLength = 1500;
+    editor.dataset.reviewEditor = chaveRevisao;
+    editor.setAttribute("aria-label", "Editar resposta sugerida");
+
+    const salvar = botaoRevisao("Salvar edição", "botao-primario", async () => {
+      const respostaFinal = editor.value.trim();
+      if (!respostaFinal) { mostrarStatus("A resposta editada não pode ser vazia.", true); return; }
+      if (respostaFinal.length > 1500) { mostrarStatus("A resposta editada pode ter no máximo 1500 caracteres.", true); return; }
+      await executarRevisao(t.id, { acao: "editar", respostaFinal }, chaveRevisao);
+    });
+    const cancelar = botaoRevisao("Cancelar", "botao-secundario", () => {
+      editando.delete(chaveRevisao);
+      render();
+    });
+
+    const acoes = criar("div", "review-actions");
+    acoes.append(salvar, cancelar);
+    revisao.append(editor, acoes);
+  } else {
+    const acoes = criar("div", "review-actions");
+    acoes.append(
+      botaoRevisao("Aprovar", "botao-primario", () => executarRevisao(t.id, { acao: "aprovar" }, chaveRevisao)),
+      botaoRevisao("Editar", "botao-secundario", () => {
+        sincronizarRascunhos();
+        editando.set(chaveRevisao, t.respostaSugerida || "");
+        render();
+      }),
+      botaoRevisao("Descartar", "botao-perigo", () => {
+        if (!window.confirm("Descartar a resposta sugerida? O ticket será encaminhado para classificação manual.")) return;
+        return executarRevisao(t.id, { acao: "descartar" }, chaveRevisao);
+      }),
+    );
+    revisao.append(acoes);
+  }
+
+  return revisao;
+}
+
 // ---------- desenho da tela ----------
 function renderDistribuicao(todos) {
   const chaves = [...Object.keys(CATEGORIAS), "sem_categoria"];
@@ -97,8 +230,13 @@ function renderDistribuicao(todos) {
   });
 }
 
-function renderTabela(filtrados) {
-  const corpo = el("corpo");
+function renderTabela(filtrados, {
+  corpoId = "corpo",
+  vazioId = "vazio",
+  prefixo = "",
+  mensagemVazio = "Nenhum ticket ainda. Envie uma mensagem pelo chat ou carregue os exemplos.",
+} = {}) {
+  const corpo = el(corpoId);
   corpo.replaceChildren();
 
   filtrados.forEach((t) => {
@@ -134,6 +272,10 @@ function renderTabela(filtrados) {
     const grade = criar("div", "detalhe-grade");
     const a = criar("div"); a.append(criar("h2", "", "Mensagem do cliente"), criar("p", "", t.mensagem));
     const b = criar("div"); b.append(criar("h2", "", "Resposta sugerida"), criar("p", "", t.respostaSugerida || "Ainda não disponível."));
+    if (t.respostaFinal) {
+      b.append(criar("h2", "", "Resposta final"), criar("p", "resposta-final", t.respostaFinal));
+    }
+    b.append(renderRevisaoHumana(t, prefixo));
     if (!t.erroIa && t.status !== "aguardando_ia") {
       if (t.tentativasFila > 0) {
         b.append(criar("small", "nota", `Esperou na fila ${t.tentativasFila} ${t.tentativasFila === 1 ? "vez" : "vezes"} até a IA voltar.`));
@@ -154,7 +296,7 @@ function renderTabela(filtrados) {
       );
       grade.append(c);
     // Quando a IA falhou de vez, mostra por quê e o que ela respondeu (para investigar ou resolver na mão).
-    } else if (t.erroIa) {
+    } else if (t.erroIa && t.revisaoAcao !== "descartado") {
       const plural = t.tentativasIa === 1 ? "chamada" : "chamadas";
       const c = criar("div"); c.append(criar("h2", "", `Motivo da falha (${t.tentativasIa} ${plural} à IA)`), criar("p", "", t.erroIa));
       const d = criar("div"); d.append(criar("h2", "", "Última resposta bruta da IA"), criar("pre", "", t.respostaBrutaIa || "(a IA não chegou a responder)"));
@@ -174,21 +316,47 @@ function renderTabela(filtrados) {
   });
 
   if (filtrados.length) {
-    el("vazio").hidden = true;
+    el(vazioId).hidden = true;
   } else {
-    mostrarVazio(tickets.length
-      ? "Nenhum ticket com esses filtros. Escolha outra categoria ou prioridade."
-      : "Nenhum ticket ainda. Envie uma mensagem pelo chat ou carregue os exemplos.");
+    const vazio = el(vazioId);
+    vazio.hidden = false;
+    vazio.textContent = tickets.length
+      ? mensagemVazio
+      : "Nenhum ticket ainda. Envie uma mensagem pelo chat ou carregue os exemplos.";
   }
 }
 
+function temMensagemParaResponder(t) {
+  return Boolean((t.respostaSugerida || "").trim() || (t.respostaFinal || "").trim());
+}
+
+function ticketPrecisaRevisao(t) {
+  return !t.categoria || t.categoria === "outros" || !temMensagemParaResponder(t);
+}
+
 function render() {
+  sincronizarRascunhos();
   const prio = el("filtro-prioridade").value;
-  const filtrados = tickets.filter((t) =>
+  const prioRevisados = el("filtro-prioridade-ia").value;
+  const relevantes = tickets.filter(ticketPrecisaRevisao);
+  const filtrados = relevantes.filter((t) =>
     (filtroCategoria === "todas" || chaveCategoria(t) === filtroCategoria) &&
     (prio === "todas" || t.prioridade === prio));
+  const revisadosPelaIa = tickets.filter((t) => prioRevisados === "todas" || t.prioridade === prioRevisados);
+
   renderDistribuicao(tickets);
-  renderTabela(filtrados);
+  renderTabela(filtrados, {
+    corpoId: "corpo",
+    vazioId: "vazio",
+    prefixo: "revisao-",
+    mensagemVazio: "Nenhum caso pendente nesta lista. Escolha outra categoria/prioridade ou remova filtros.",
+  });
+  renderTabela(revisadosPelaIa, {
+    corpoId: "corpo-revisados",
+    vazioId: "vazio-revisados",
+    prefixo: "ia-",
+    mensagemVazio: "Nenhum ticket com essa prioridade.",
+  });
 }
 
 // ---------- situação da IA (circuit breaker e fila) ----------
@@ -275,6 +443,7 @@ document.addEventListener("visibilitychange", () => {
 
 // ---------- eventos ----------
 el("filtro-prioridade").addEventListener("change", render);
+el("filtro-prioridade-ia").addEventListener("change", render);
 
 el("btn-exemplos").addEventListener("click", async () => {
   if (!confirm(`Isso cria ${EXEMPLOS.length} tickets de exemplo no banco de dados. Continuar?`)) return;

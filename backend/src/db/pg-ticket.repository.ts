@@ -7,6 +7,8 @@ import type {
   FalhaClassificacao,
   NovoTicket,
   Prioridade,
+  RegistrarRevisao,
+  RevisaoAcao,
   StatusTicket,
   Ticket,
 } from "../tickets/ticket.types";
@@ -18,6 +20,10 @@ interface LinhaTicket {
   prioridade: Prioridade | null;
   assunto: string | null;
   resposta_sugerida: string | null;
+  resposta_final: string | null;
+  revisao_acao: RevisaoAcao | null;
+  revisado_em: Date | null;
+  sugestao_alterada: boolean;
   status: StatusTicket;
   criado_em: Date;
   tentativas_ia: number;
@@ -36,6 +42,10 @@ function paraTicket(linha: LinhaTicket): Ticket {
     prioridade: linha.prioridade,
     assunto: linha.assunto,
     respostaSugerida: linha.resposta_sugerida,
+    respostaFinal: linha.resposta_final,
+    revisaoAcao: linha.revisao_acao,
+    revisadoEm: linha.revisado_em ? linha.revisado_em.toISOString() : null,
+    sugestaoAlterada: linha.sugestao_alterada,
     status: linha.status,
     criadoEm: linha.criado_em.toISOString(),
     tentativasIa: linha.tentativas_ia,
@@ -73,6 +83,7 @@ export class PgTicketRepository implements TicketRepository {
     const { rows } = await this.pool.query<LinhaTicket>(
       `UPDATE tickets
           SET categoria = $2, prioridade = $3, assunto = $4, resposta_sugerida = $5,
+              resposta_final = NULL, revisao_acao = NULL, revisado_em = NULL, sugestao_alterada = false,
               status = 'aguardando_revisao', tentativas_ia = tentativas_ia + $6,
               erro_ia = NULL, resposta_bruta_ia = NULL, proxima_tentativa_em = NULL,
               atualizado_em = now()
@@ -87,6 +98,7 @@ export class PgTicketRepository implements TicketRepository {
     const { rows } = await this.pool.query<LinhaTicket>(
       `UPDATE tickets
           SET status = 'classificacao_manual', erro_ia = $2, resposta_bruta_ia = $3,
+              resposta_final = NULL, revisao_acao = NULL, revisado_em = NULL, sugestao_alterada = false,
               tentativas_ia = tentativas_ia + $4, proxima_tentativa_em = NULL, atualizado_em = now()
         WHERE id = $1
         RETURNING *`,
@@ -130,6 +142,35 @@ export class PgTicketRepository implements TicketRepository {
     const { rows } = await this.pool.query<LinhaTicket>(
       "UPDATE tickets SET status = $2, atualizado_em = now() WHERE id = $1 RETURNING *",
       [id, status],
+    );
+    return rows[0] ? paraTicket(rows[0]) : undefined;
+  }
+
+  async atualizarCategoria(id: number, categoria: Categoria): Promise<Ticket | undefined> {
+    const { rows } = await this.pool.query<LinhaTicket>(
+      "UPDATE tickets SET categoria = $2, atualizado_em = now() WHERE id = $1 RETURNING *",
+      [id, categoria],
+    );
+    return rows[0] ? paraTicket(rows[0]) : undefined;
+  }
+
+  async registrarRevisao(id: number, revisao: RegistrarRevisao): Promise<Ticket | undefined> {
+    const { rows } = await this.pool.query<LinhaTicket>(
+      `UPDATE tickets
+          SET resposta_final = $2, revisao_acao = $3, revisado_em = $4,
+              sugestao_alterada = $5, status = $6, erro_ia = $7,
+              resposta_bruta_ia = NULL, proxima_tentativa_em = NULL, atualizado_em = now()
+        WHERE id = $1 AND status = 'aguardando_revisao'
+        RETURNING *`,
+      [
+        id,
+        revisao.respostaFinal,
+        revisao.revisaoAcao,
+        revisao.revisadoEm,
+        revisao.sugestaoAlterada,
+        revisao.status,
+        revisao.erroIa,
+      ],
     );
     return rows[0] ? paraTicket(rows[0]) : undefined;
   }

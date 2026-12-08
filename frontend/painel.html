@@ -34,7 +34,8 @@
       <div id="legenda" class="legenda"></div>
     </section>
 
-    <section>
+    <section id="revisao" aria-labelledby="titulo-revisao">
+      <h2 id="titulo-revisao">Revisão</h2>
       <div class="filtros">
         <label for="filtro-prioridade">Prioridade</label>
         <select id="filtro-prioridade">
@@ -64,6 +65,38 @@
         </table>
       </div>
       <p id="vazio" class="vazio" hidden></p>
+    </section>
+
+    <section id="revisados-pela-ia" aria-labelledby="titulo-revisados-pela-ia">
+      <h2 id="titulo-revisados-pela-ia">Revisado pela IA</h2>
+      <div class="filtros">
+        <label for="filtro-prioridade-ia">Prioridade</label>
+        <select id="filtro-prioridade-ia">
+          <option value="todas">Todas</option>
+          <option value="urgente">Urgente</option>
+          <option value="alta">Alta</option>
+          <option value="media">Média</option>
+          <option value="baixa">Baixa</option>
+        </select>
+        <span class="espaco"></span>
+      </div>
+
+      <div class="tabela-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Protocolo</th>
+              <th>Assunto</th>
+              <th>Categoria</th>
+              <th>Prioridade</th>
+              <th>Status</th>
+              <th>Recebido</th>
+            </tr>
+          </thead>
+          <tbody id="corpo-revisados"></tbody>
+        </table>
+      </div>
+      <p id="vazio-revisados" class="vazio" hidden></p>
     </section>
   </main>
 

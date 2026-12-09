@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Setores — Central de atendimento</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Schibsted+Grotesk:wght@400;500;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+  <header class="topo">
+    <span class="marca">Central de atendimento</span>
+    <nav>
+      <a href="index.html">Chat</a>
+      <a href="painel.html">Painel</a>
+      <a href="setores.html" aria-current="page">Setores</a>
+    </nav>
+  </header>
+
+  <main class="painel setores">
+    <section>
+      <h1>Setores</h1>
+      <p id="atualizacao-setores" class="atualizacao" role="status">Carregando atendimentos...</p>
+      <div id="kanban-setores" class="kanban-setores"></div>
+      <p id="vazio-setores" class="vazio" hidden></p>
+    </section>
+  </main>
+
+  <script src="js/dados.js"></script>
+  <script src="js/api.js"></script>
+  <script src="js/setores.js"></script>
+</body>
+</html>

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { ErroProvedor } from "./ai.provider";
 import { classificacaoSchema } from "./ai.schema";
+import { EXEMPLOS_TREINAMENTO } from "./exemplos-treinamento";
 import { GeminiProvider, type GeminiClient, type GeminiGenerateContentParameters } from "./gemini.provider";
 
 const MENSAGEM = "Fui cobrado duas vezes no cartão, preciso verificar o estorno";
@@ -78,6 +79,19 @@ describe("GeminiProvider", () => {
         respostaSugerida: { type: "string" },
       },
     });
+  });
+
+  it("inclui os 50 exemplos validados como few-shot no contrato atual", async () => {
+    const { client, chamadas } = clienteRoteirizado([JSON.stringify(VALIDA)]);
+    await provider(client).classificar(MENSAGEM);
+
+    const instrucoes = String(chamadas[0].config?.systemInstruction ?? "");
+    expect(instrucoes).toContain("EXEMPLOS VALIDADOS (few-shot)");
+    expect(EXEMPLOS_TREINAMENTO).toHaveLength(50);
+    for (const exemplo of EXEMPLOS_TREINAMENTO) {
+      expect(instrucoes).toContain(exemplo.mensagem);
+      expect(instrucoes).toContain(exemplo.assunto);
+    }
   });
 
   it("não deixa a mensagem do cliente sobrescrever as instruções", async () => {

@@ -1,4 +1,5 @@
 import { classificacaoSchema, type Classificacao } from "./ai.schema";
+import { classificacaoNaoEntendida } from "./nao-entendi";
 
 export type AnaliseResposta =
   | { ok: true; classificacao: Classificacao; recuperada: boolean }
@@ -70,6 +71,11 @@ export function analisarResposta(bruto: string): AnaliseResposta {
     dados = JSON.parse(limpo);
   } catch (erro) {
     return { ok: false, motivo: "json_invalido", detalhe: `a resposta não é um JSON válido (${(erro as Error).message})` };
+  }
+
+  // A IA avisou que não entendeu o problema: o resto do que ela mandou não importa, o sistema usa o resultado padrão.
+  if (typeof dados === "object" && dados !== null && !Array.isArray(dados) && (dados as { entendeu?: unknown }).entendeu === false) {
+    return { ok: true, classificacao: classificacaoNaoEntendida(), recuperada: limpo !== bruto.trim() };
   }
 
   const normalizado = normalizarValores(dados);

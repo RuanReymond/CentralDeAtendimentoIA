@@ -17,6 +17,7 @@ const STATUS = {
   aguardando_ia: "Aguardando IA",
   aguardando_revisao: "Aguardando revisão",
   classificacao_manual: "Classificação manual",
+  aguardando_cliente: "Aguardando cliente",
   respondido: "Respondido"
 };
 

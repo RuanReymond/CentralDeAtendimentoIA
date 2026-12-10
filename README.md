@@ -1,6 +1,6 @@
 # Central de Atendimento com IA
 
-Sistema de atendimento em que o cliente descreve um problema no chat, o backend salva o ticket e usa uma IA para:
+Sistema de atendimento em que o cliente descreve um problema num chat, o backend salva o ticket e usa uma IA para:
 
 - identificar o **assunto**;
 - classificar a **categoria**;
@@ -8,23 +8,15 @@ Sistema de atendimento em que o cliente descreve um problema no chat, o backend 
 - sugerir uma **resposta** para revisão humana;
 - encaminhar ao **setor responsável**.
 
-Todo atendimento fica registrado e pode ser acompanhado no **Painel** e no quadro **Setores**. O funcionário pode **aprovar**, **editar** ou **descartar** a resposta sugerida; a resposta aprovada/editada fica em `respostaFinal`, separada da sugestão original `respostaSugerida`. **Nenhuma resposta é enviada automaticamente ao cliente por canal externo.**
+Todo atendimento fica registrado. O funcionário pode **aprovar**, **editar** ou **descartar** a resposta sugerida; `respostaFinal`, quando existe, é mantida separada da sugestão original `respostaSugerida`. **Nenhuma resposta gerada pela IA é enviada automaticamente ao cliente por canal externo.** O único retorno sem revisão humana é uma mensagem fixa do sistema quando a IA informa `entendeu=false`, pedindo que o cliente explique melhor.
 
-O foco não é só chamar uma IA, mas tratar o que acontece ao redor dela:
-
-- validar resposta antes de confiar;
-- tratar JSON quebrado, campo faltando, categoria inventada e outros contratos inválidos;
-- separar resposta inválida de API indisponível;
-- timeout, retentativas, backoff, circuit breaker e fila;
-- preservar tickets e respostas;
-- revisão humana;
-- auditoria de sugestão original, resposta final e ação de revisão.
+O foco não é só chamar uma IA, e sim tratar validação, respostas inválidas, indisponibilidade, retentativas, fila, circuit breaker, revisão humana e rastreabilidade.
 
 ## Fluxo
 
 ```mermaid
 flowchart LR
-  C[Cliente no chat] -->|mensagem| S[Sessão/aba]
+  C[Cliente no chat] -->|mensagem em aba| S[Sessão]
   S -->|POST /tickets| B[Backend]
   B -->|salva como recebido| D[(PostgreSQL)]
   B --> CB{Circuit breaker}
@@ -33,16 +25,16 @@ flowchart LR
   IA -->|sem resposta: espera crescente e nova tentativa| IA
   IA -->|continua sem resposta| Q
   Q -->|a IA voltou| CB
-  IA --> L[Limpeza e validação Zod]
-  L -->|válida| R[Categoria + prioridade + assunto + respostaSugerida]
-  L -->|inválida| RT{Ainda há retentativas?}
-  RT -->|sim: resposta anterior + erro| IA
-  RT -->|não| M[Classificacao manual + resposta bruta]
+  IA --> L[Limpeza + validação Zod]
+  L -->|entendeu=false| N[pedido padrão: não protocola]
+  L -->|válida| R[aguardando_revisao + respostaSugerida]
+  L -->|inválida persistente| M[classificacao_manual + erro + resposta bruta]
+  N --> D
   R --> D
   M --> D
   Q --> D
   D --> P[Painel]
-  D --> K[Setores: Kanban por setor]
+  D --> K[Setores Kanban]
   P --> F[Funcionário revisa]
   K --> F
   F -->|Aprovar| A[respostaFinal = respostaSugerida; respondido]
@@ -55,30 +47,39 @@ flowchart LR
   CAT --> D
 ```
 
-Fluxo em palavras:
+### Fluxo em palavras
 
-1. Cliente abre uma aba de atendimento e envia mensagem.
-2. Backend valida entrada e salva ticket como `recebido`.
-3. Ticket é salvo **antes** de qualquer chamada à IA; mensagem não é perdida se a IA cair.
-4. IA recebe contrato, regras e exemplos validados; devolve JSON bruto.
-5. Backend remove markdown/texto em volta quando possível, normaliza valores seguros e valida com Zod.
-6. Saída válida recebe `aguardando_revisao`, com categoria, prioridade, assunto e `respostaSugerida`.
-7. Saída inválida persistente recebe `classificacao_manual`, com motivo e resposta bruta quando houver.
-8. IA indisponível deixa ticket em `aguardando_ia`; fila retoma quando serviço volta; há limite e classificação manual.
-9. Ticket aparece no **Painel** e na coluna do setor em **Setores**.
-10. Funcionário pode trocar categoria e:
-   - **Aprovar**: `respostaFinal = respostaSugerida`;
-   - **Editar**: `respostaFinal` recebe texto revisado; `respostaSugerida` original permanece;
-   - **Descartar**: sugestão é rejeitada; `respostaFinal=null`; original permanece; ticket vai para `classificacao_manual`.
-11. **Aprovar** e **Editar** resultam em `respondido`; **Descartar** não cancela o ticket, encaminha para classificação manual.
-12. Revisão e resposta final permanecem ligadas ao `ticket.id` correto, inclusive com várias abas de atendimento.
-13. **Abrir atendimento**, nos cards de Setores, abre `index.html?ticket=ID`; **X**, nas abas, encerra somente a sessão, sem apagar ticket.
+1. Cliente abre uma aba e envia mensagem; nova aba `+`; `X` encerra somente a sessão local.
+2. Backend valida entrada e salva como `recebido` **antes** de chamar a IA.
+3. IA recebe contrato, regras e exemplos validados; `GeminiProvider` pede JSON estruturado; `MockProvider` permite testes.
+4. Backend limpa markdown/texto em volta quando possível, normaliza valores seguros, valida com Zod e reenvia erro à IA em até 2 retentativas.
+5. **`entendeu=false` na verificação inicial**: a IA informa que não identificou problema; **nada é salvo e nenhum protocolo é gerado**; o cliente recebe o pedido padrão para descrever o problema de novo e continua na mesma aba. Se a verificação inicial não pôde ser feita (IA indisponível/resposta inválida) e o ticket já existe, ele pode ficar `aguardando_cliente` com `respostaFinal` padrão; nesse caso o cliente recebe o pedido e o ticket original permanece registrado.
+6. **`entendeu=true`**: `aguardando_revisao`, `categoria`, `prioridade`, `assunto`, `respostaSugerida`.
+7. **Resposta inválida persistente**: `classificacao_manual`, `erroIa`, `respostaBrutaIa`, sem inventar classificação/resposta.
+8. **IA indisponível**: `aguardando_ia`; `proximaTentativaEm`; backoff; breaker; fila; recuperação `recebido`; eventual `classificacao_manual`.
+9. Ticket aparece no **Painel** e no **Setores**. Categoria pode ser alterada por humano; setor segue `departamentos.codigo`.
+10. Revisão `Aprovar` / `Editar` / `Descartar`, sempre `POST /tickets/:id/revisao`, `id` correto, `respostaSugerida` original preservada.
+11. **Aprovar** `respostaFinal=respostaSugerida`; **Editar** `respostaFinal` com texto revisado; `sugestaoAlterada`; `revisaoAcao`; `revisadoEm`; `respondido`.
+12. **Descartar** `respostaFinal=null`; `revisaoAcao=descartado`; `classificacao_manual`; não cancela ticket; original preservada.
+13. **Abrir atendimento** `index.html?ticket=ID`; `ticketId` por aba; respostas `respostaFinal` só vão ao ticket correspondente.
 
-### Páginas
+## Páginas
 
-- `frontend/index.html` — chat, sessões em abas, `+`, `X`, persistência local das abas, envio por sessão.
-- `frontend/painel.html` — **Painel**, revisão, lista filtrada `Revisão`, lista `Revisado pela IA`, categoria, prioridade, filtros, resposta sugerida/final, `classificacao_manual`, `aguardando_ia`, `aguardando_revisao`, `respondido`, revisão, `respostaBrutaIa`.
-- `frontend/setores.html` — **Setores**, Kanban, **3 setores por linha**, uma coluna por setor, cards expansíveis, só assunto colapsado, detalhes expandidos, `Aprovar`, `Editar`, `Descartar`, `Abrir atendimento`.
+- `frontend/index.html` — chat, múltiplas sessões, `+`, `X`, persistência local, `ticketId`, mensagens `cliente/sistema/atendente`, navegação Chat/Painel/Setores.
+- `frontend/painel.html` — **Painel**, **Revisão**, **Revisado pela IA**, categoria, prioridade, filtros, resposta sugerida/final, falha, resposta bruta, status `aguardando_cliente`, `aguardando_ia`, `aguardando_revisao`, `classificacao_manual`, `respondido`, `recebido`.
+- `frontend/setores.html` — **Setores**, Kanban **6 setores**, **3 por linha**, cards `.kanban-card`, `.linha-toggle`, `.detalhe-grade`, `.review-actions`, `.kanban-abrir`.
+- Cards `Setores`: colapsado só **protocolo + assunto**; assunto clicável; expandido `Mensagem do cliente`, `Resposta sugerida`, `Resposta final`, revisão; **Aprovar**, **Editar**, **Descartar**, **Abrir atendimento**.
+
+### Setores
+
+```text
+1. Financeiro       → financeiro
+2. Suporte Técnico  → suporte_tecnico
+3. Comercial        → comercial
+4. Logística        → entrega
+5. Triagem geral    → outros
+6. Sem categoria    → sem_categoria (recebido / aguardando / manual / aguardando_cliente / invalidos)
+```
 
 ## Tecnologias
 
@@ -86,203 +87,150 @@ Fluxo em palavras:
 |---|---|
 | Frontend | HTML, CSS, JavaScript puro; Live Server |
 | Backend | Node.js 20+, TypeScript, Express 5 |
-| Validação | Zod; contrato JSON; validação de entrada; validação de saída |
-| Banco | PostgreSQL; Docker Compose; Neon ou PostgreSQL na nuvem; migrações; memória opcional |
+| Validação | Zod; contrato JSON; validação de entrada/output |
+| Banco | PostgreSQL; Docker Compose; Neon/PostgreSQL externo; migrations; memória opcional |
 | IA | `AiProvider`; `MockProvider`; `GeminiProvider`; `@google/genai`; `IA_PROVIDER=mock|gemini` |
-| Gemini | `GEMINI_API_KEY`; `GEMINI_MODEL`; saída estruturada; temperatura 0; resposta JSON; 50 exemplos `few-shot` |
-| Fila/circuit breaker | fila `aguardando_ia`; backoff; retentativas; circuit breaker; recuperação de `recebido` |
-| Revisão | `respostaSugerida`, `respostaFinal`, `revisaoAcao`, `revisadoEm`, `sugestaoAlterada`; métricas backend `GET /revisao/metricas` |
-| Testes | Vitest; Supertest; testes unitários; testes API; testes PostgreSQL em schemas temporários; testes de contrato; testes de cenários de falha |
-| Build | `tsc`; `tsx`; `npm run typecheck`; `npm run build`; `npm run dev`; `npm test` |
+| Gemini | `GEMINI_API_KEY`; `GEMINI_MODEL`; saída estruturada; temperatura 0; 50 exemplos few-shot `EXEMPLOS_TREINAMENTO` |
+| Falhas | timeout; `AbortController`; retry; backoff; circuit breaker; `aguardando_ia`; `aguardando_cliente`; `classificacao_manual`; `recebido` recovery |
+| Revisão | `respostaSugerida`, `respostaFinal`, `revisaoAcao`, `revisadoEm`, `sugestaoAlterada`, `POST /tickets/:id/revisao`, `POST /tickets/:id/categoria`, `GET /revisao/metricas` |
+| Testes/build | Vitest; Supertest; testes PostgreSQL temporários; `npm test`; `npm run typecheck`; `npm run build`; `tsc`; `tsx` |
 
-Provedores:
-
-```text
-IA_PROVIDER=mock
-IA_PROVIDER=gemini
-```
-
-### Gemini gratuito / real
-
-`GeminiProvider` implementa a mesma interface `AiProvider`. Não é fine-tuning; é prompt/few-shot + JSON schema + validação. O arquivo `backend/src/ai/exemplos-treinamento.ts` contém **50 exemplos normalizados** com `mensagem`, `categoria`, `prioridade`, `assunto`. O arquivo original não traz `respostaSugerida`; resposta sugerida é gerada pelo modelo e precisa revisão humana.
-
-Modelo sugerido, **se disponível na conta e com cota gratuita**:
-
-```text
-GEMINI_MODEL=gemini-3.5-flash-lite
-```
-
-Confirme no Google AI Studio disponibilidade, quota, termos e uso de dados. Respostas **429** e **503** podem ocorrer; não há fallback silencioso para `mock`.
+**Gemini real gratuito:** modelo sugerido `gemini-3.5-flash-lite`, somente se disponível na conta com cota gratuita. Verificar Google AI Studio, quota, disponibilidade, termos e uso de dados. **Não é fine-tuning**; é prompt + few-shot + JSON schema + validação. Os 50 exemplos têm `mensagem`, `assunto`, `categoria`, `prioridade`, mas não `respostaSugerida`. Não há fallback silencioso para `mock`. 429/503 podem ocorrer.
 
 ## Estrutura do repositório
 
 ```text
 Central de Atendimento IA/
 ├── frontend/
-│   ├── index.html                  chat + sessões + abas + X + + + Chat/Painel/Setores
-│   ├── painel.html                 painel + revisão + lista geral + filtros
-│   ├── setores.html                Kanban por setor
+│   ├── index.html                 chat + sessões + abas + X + + + navegação
+│   ├── painel.html                Painel + Revisão + Revisado pela IA + filtros
+│   ├── setores.html               Kanban 6 setores
 │   ├── css/style.css
 │   └── js/
-│       ├── api.js                  chamadas ao backend
-│       ├── dados.js                categorias, setores, prioridades, status, exemplos
-│       ├── chat.js                 sessões, persistência local, ticket por aba, resposta do atendente
-│       ├── painel.js               painel, revisão, categoria, renderização, filtros, polling
-│       └── setores.js              Kanban, revisão, edição, cards expansíveis
+│       ├── api.js                 chamadas API
+│       ├── dados.js               categorias, setores, status, prioridades, exemplos
+│       ├── chat.js                sessões, persistência, resposta por ticket id
+│       ├── painel.js              revisão, categoria, renderização, filtros, polling
+│       └── setores.js             Kanban, expandir, aprovar/editar/descartar, abrir atendimento
 ├── backend/
-│   ├── src/
-│   │   ├── ai/
-│   │   │   ├── ai.provider.ts      interface AiProvider
-│   │   │   ├── ai.schema.ts        schema Zod
-│   │   │   ├── mock.provider.ts    provedor simulado + modos de falha
-│   │   │   ├── gemini.provider.ts  GeminiProvider + prompt + contrato + erros
-│   │   │   ├── exemplos-treinamento.ts
-│   │   │   ├── provider.factory.ts seleção mock/gemini
-│   │   │   ├── validar-resposta.ts limpeza + normalização + Zod
-│   │   │   ├── classificador.ts    retry + timeout + backoff + breaker
-│   │   │   ├── classificar-ticket.ts destino respondido/revisão/manual/fila
-│   │   │   ├── circuit-breaker.ts
-│   │   │   ├── fila-classificacao.ts
-│   │   │   ├── servico-ia.ts
-│   │   │   └── ...
-│   │   ├── revisao/
-│   │   │   ├── revisao.routes.ts   categoria + aprovar/editar/descartar
-│   │   │   ├── revisao.schema.ts
-│   │   │   ├── revisao.metricas.ts métricas backend
-│   │   │   └── revisao.test.ts
-│   │   ├── tickets/
-│   │   │   ├── ticket.types.ts
-│   │   │   ├── ticket.schema.ts
-│   │   │   ├── ticket.routes.ts
-│   │   │   ├── ticket.repository.ts
-│   │   │   └── ...
-│   │   ├── db/
-│   │   │   ├── migrations/
-│   │   │   │   ├── 001_inicial.sql
-│   │   │   │   ├── 002_resposta_bruta_ia.sql
-│   │   │   │   ├── 003_fila_ia.sql
-│   │   │   │   └── 004_revisao_humana.sql
-│   │   │   ├── pg-ticket.repository.ts
-│   │   │   ├── migrar.ts
-│   │   │   └── pool.ts
-│   │   ├── middlewares/error-handler.ts
-│   │   ├── app.ts
-│   │   ├── config.ts
-│   │   └── server.ts
+│   ├── src/ai/
+│   │   ├── ai.provider.ts
+│   │   ├── ai.schema.ts           `entendeu`, categoria, prioridade, assunto, respostaSugerida
+│   │   ├── mock.provider.ts       modos + `nao_entendi` + `[falha:...]`
+│   │   ├── nao-entendi.ts         `MENSAGEM_NAO_ENTENDI`, `classificacaoNaoEntendida`
+│   │   ├── gemini.provider.ts     prompt + contrato + erros
+│   │   ├── exemplos-treinamento.ts
+│   │   ├── provider.factory.ts
+│   │   ├── validar-resposta.ts
+│   │   ├── classificador.ts
+│   │   ├── classificar-ticket.ts  `pedirEsclarecimento`, `aplicarClassificacao`, fila, manual
+│   │   ├── circuit-breaker.ts
+│   │   ├── fila-classificacao.ts
+│   │   └── servico-ia.ts
+│   ├── src/revisao/               aprovar/editar/descartar + métrica + categoria routes
+│   ├── src/tickets/               tipos, schema, rotas, repositório, `aguardando_cliente`
+│   ├── src/db/
+│   │   ├── migrations/
+│   │   │   ├── 001_inicial.sql
+│   │   │   ├── 002_resposta_bruta_ia.sql
+│   │   │   ├── 003_fila_ia.sql
+│   │   │   ├── 004_revisao_humana.sql
+│   │   │   └── 005_aguardando_cliente.sql
+│   │   ├── pg-ticket.repository.ts
+│   │   ├── migrar.ts
+│   │   └── pool.ts
+│   ├── src/middlewares/error-handler.ts
+│   ├── src/app.ts
+│   ├── src/config.ts
+│   ├── src/server.ts
 │   ├── package.json
 │   ├── package-lock.json
 │   ├── tsconfig.json
-│   ├── .env.example
-│   └── README.md
+│   └── .env.example
 ├── docker-compose.yml
 ├── .gitignore
 └── README.md
 ```
+
+Migration `005_aguardando_cliente.sql` atualiza checks de `tickets.status`, incluindo `aguardando_cliente`, preservando `recebido`, `aguardando_ia`, `aguardando_revisao`, `classificacao_manual`, `respondido`.
 
 ## Como rodar o projeto
 
 ### Requisitos
 
 - **Node.js 20+**; verificado com Node.js 24.
-- **npm**.
-- **PostgreSQL**, ou **Docker** local, ou **Neon** / PostgreSQL gratuito; ou usar `DATABASE_URL` vazia para memória.
-- **VS Code + Live Server**, ou outro servidor estático; frontend na porta **5500**.
-- **Git**.
-- Para `IA_PROVIDER=gemini`: `GEMINI_API_KEY`, `GEMINI_MODEL`, modelo disponível e quota; key somente no `.env` local.
-- Sem `DATABASE_URL`, backend usa memória; dados não persistem ao reiniciar.
+- npm.
+- PostgreSQL, Docker, Neon/PostgreSQL gratuito; ou `DATABASE_URL` vazia para memória.
+- VS Code + Live Server; frontend porta **5500**.
+- `IA_PROVIDER=mock`, sem key, ou `IA_PROVIDER=gemini` + `GEMINI_API_KEY` + `GEMINI_MODEL`.
+- Dados reais só com autorização e conformidade; testes usam dados fictícios.
 
-### 1. Clonar / abrir repo
+### Banco local com Docker
 
-```bash
-git clone https://github.com/RuanReymond/CentralDeAtendimentoIA.git
-cd CentralDeAtendimentoIA
-```
-
-No repo local:
-
-```powershell
-cd "C:\Users\reymo\OneDrive\Desktop\workspace\Central de Atendimento IA"
-```
-
-### 2. Banco
-
-**Docker local:**
+Na raiz:
 
 ```bash
 docker compose up -d
 ```
 
-**Pular** se usar Neon / PostgreSQL externo ou memória.
+Banco local: `atendimento`, usuário `atendimento`, senha local `atendimento`, porta `5432`. **Somente desenvolvimento**; produção exige credenciais próprias. Pode usar Neon copiando `DATABASE_URL`, sem versionar.
 
-Banco local cria `atendimento`, usuário `atendimento`, senha local `atendimento`, porta `5432`. Não usar essas credenciais em produção. Neon: copiar `DATABASE_URL` da conta, sem versionar.
-
-### 3. Backend
+### Backend
 
 ```bash
 cd backend
 npm install
-cp .env.example .env        # Linux/macOS
-# Windows PowerShell:
-# Copy-Item .env.example .env
-
-npm run db:migrate          # se usar PostgreSQL
-npm run dev                 # API em http://localhost:3000
-```
-
-PowerShell, dentro de `backend/`:
-
-```powershell
-Copy-Item .env.example .env
-npm install
+cp .env.example .env
+# Linux/macOS; editar DATABASE_URL / CORS_ORIGIN / IA_PROVIDER
 npm run db:migrate
 npm run dev
 ```
 
-Se `.env` já existe, não sobrescrever; editar `DATABASE_URL`, `CORS_ORIGIN`, `IA_PROVIDER` e, para Gemini, `GEMINI_API_KEY` + `GEMINI_MODEL`.
+PowerShell:
 
-### 4. Frontend
-
-Abra `frontend/` no VS Code e inicie `index.html` com **Live Server**, porta **5500**.
-
-- Chat: `http://localhost:5500/index.html`
-- Painel: `http://localhost:5500/painel.html`
-- Setores: `http://localhost:5500/setores.html`
-
-Se `CORS_ORIGIN` não incluir sua origem, ajustar no `.env`:
-
-```text
-CORS_ORIGIN=http://localhost:5500,http://127.0.0.1:5500
+```powershell
+cd backend
+npm install
+Copy-Item .env.example .env       # não sobrescrever .env existente
+npm run db:migrate
+npm run dev
 ```
 
-API:
+Se Docker, `docker compose up -d` **antes** `cd backend`. Se Neon, não iniciar Docker; informar `DATABASE_URL`. Se `DATABASE_URL` vazio, usar memória. API `http://localhost:3000`; `GET /health`. Sem `DATABASE_URL`, não rodar `db:migrate`.
+
+### Frontend
+
+Abrir `frontend/` no VS Code; `index.html` Live Server **5500**.
 
 ```text
-http://localhost:3000
-GET /health
+Chat    http://localhost:5500/index.html
+Painel  http://localhost:5500/painel.html
+Setores http://localhost:5500/setores.html
 ```
 
-### 5. Testar com provedor simulado (recomendado primeiro)
+Ajustar `CORS_ORIGIN=http://localhost:5500,http://127.0.0.1:5500` ou porta real. Não editar `.env` com segredos no Git.
 
-```text
+### Provedor simulado
+
+```dotenv
 IA_PROVIDER=mock
 IA_MOCK_MODO=normal
 IA_MOCK_LATENCIA_MS=300
-DATABASE_URL=...       # opcional
 ```
 
-Sem chamada Gemini. `MockProvider` pode falhar de propósito. Tickets usam mensagens fictícias nos testes.
+Reiniciar backend. `IA_MOCK_MODO`: `normal`, `json_quebrado`, `campo_faltando`, `categoria_inventada`, `prioridade_invalida`, `valores_formatados`, `resposta_vazia`, `markdown`, `texto_extra`, `timeout`, `indisponivel`, `instavel`, `nao_entendi`. `[falha:...]` por mensagem. Sem key Gemini.
 
-### 6. Usar Gemini real
+### Gemini
 
-```text
+```dotenv
 IA_PROVIDER=gemini
-GEMINI_API_KEY=...     # somente .env local; nunca chat/Git/frontend
+GEMINI_API_KEY=...     # somente backend/.env local; nunca Git/frontend/chat
 GEMINI_MODEL=gemini-3.5-flash-lite
 ```
 
-Obter chave no Google AI Studio, escolher modelo disponível e verificar cota gratuita. Reiniciar backend. Usar dados fictícios ou autorizados; verificar termos/privacidade. Voltar `IA_PROVIDER=mock` para testes.
+Reiniciar. Modelo deve existir e ter quota; `gemini-3.5-flash-lite` recomendado só se disponível. `IA_TIMEOUT_MS`, retries, breaker, fila são compartilhados pelos provedores.
 
-### 7. Testes, typecheck, build
+### Testes / typecheck / build / produção
 
 ```bash
 cd backend
@@ -291,62 +239,51 @@ npm run typecheck
 npm run build
 ```
 
-```bash
-npm test && npm run typecheck && npm run build
-```
+Suíte cobre contrato, `entendeu`, `nao_entendi`, `aguardando_cliente`, resposta inválida, retry, timeout, backoff, breaker, fila, PostgreSQL, revisão, `respostaFinal`, categoria. PostgreSQL só com `DATABASE_URL`; schemas temporários; não mexe dados reais. **Status de verificação:** não afirmar suíte verde sem rodar; nesta verificação houve **201 testes passados**, mas `classificador.test.ts` não carregou por imports inválidos pré-existentes `./ticket.repository` / `./ticket.types`, em vez de `../tickets/...`.
 
-Testes PostgreSQL só rodam se `DATABASE_URL` estiver configurada; usam schema temporário e não mexem nos dados reais. Suíte verificada nesta versão: **193 testes**, **16 arquivos**, typecheck e build.
-
-### 8. Produção
+Produção:
 
 ```bash
-cd backend
 npm run db:migrate
 npm run build
 npm start
 ```
 
-- Frontend estático no provedor desejado; backend Node no provedor com PostgreSQL persistente.
-- `DATABASE_URL`, `CORS_ORIGIN`, `PORT`, `GEMINI_API_KEY`, `GEMINI_MODEL`, `IA_PROVIDER`, limites no secret store.
-- Não publicar `.env`, chave Gemini, `DATABASE_URL` com senha, logs com segredos.
-- Avaliar rate limit público, autenticação/permissões, backups, monitoramento, custo/quota.
-- Rever limitações conhecidas.
+- `DATABASE_URL`, `PORT`, `CORS_ORIGIN`, `IA_PROVIDER`, `GEMINI_API_KEY`, `GEMINI_MODEL`, limites no secret store.
+- Frontend estático + backend + PostgreSQL persistente.
+- Frontend `Live Server` só desenvolvimento.
+- Build CommonJS `dist`; `npm start`.
 
 ## Exemplo de `.env`
 
-Coloque em `backend/.env`, **não** na raiz e **não** no Git. Valores `.env.example`, sem chave real.
+Criar `backend/.env`, **não** na raiz, **não** versionar; `.env.example` sem segredos.
 
 ```dotenv
 # Servidor
 PORT=3000
 CORS_ORIGIN=http://localhost:5500,http://127.0.0.1:5500
 
-# Banco de dados
-# Mesmos valores de docker-compose.yml; vazio = armazenamento em memória.
+# Banco
+# Docker local; vazio = memória; Neon/PostgreSQL externo com DATABASE_URL própria.
 DATABASE_URL=postgresql://atendimento:atendimento@localhost:5432/atendimento
-# Neon: DATABASE_URL=postgresql://usuario:senha@host.neon.tech/banco?sslmode=require
 
-# Serviço de IA: "mock" (simulado) ou "gemini" (real)
+# IA: "mock" ou "gemini"
 IA_PROVIDER=mock
 # IA_PROVIDER=gemini
 
-# Gemini: preencha somente no .env local; escolha modelo disponível na conta.
+# Gemini somente no .env local
 GEMINI_API_KEY=
 GEMINI_MODEL=gemini-3.5-flash-lite
 
-# Quanto tempo (em ms) esperar a resposta da IA antes de desistir.
+# Tempo por chamada e resposta inválida
 IA_TIMEOUT_MS=8000
-# Quantas vezes pedir de novo quando a resposta da IA vem inválida (além da primeira chamada).
 IA_MAX_RETENTATIVAS=2
 
-# Provedor simulado
-# normal, json_quebrado, campo_faltando, categoria_inventada, prioridade_invalida,
-# valores_formatados, resposta_vazia, markdown, texto_extra, timeout, indisponivel, instavel
+# Mock
 IA_MOCK_MODO=normal
 IA_MOCK_LATENCIA_MS=300
 
-# IA fora do ar
-# Quantas vezes tentar de novo quando a IA não responde; espera crescente (500, 1000, 2000... + jitter).
+# IA sem resposta
 IA_RETENTATIVAS_REDE=2
 IA_ESPERA_BASE_MS=500
 
@@ -361,20 +298,21 @@ IA_FILA_ESPERA_MAX_MS=60000
 IA_FILA_MAX_TENTATIVAS=8
 IA_FILA_IDADE_MAX_MS=600000
 
-# Tickets esquecidos em recebido são retomados depois de:
+# recuperar recebido
 IA_RECUPERAR_APOS_MS=60000
 ```
 
-`.gitignore` ignora `.env`, `.env.*`, `node_modules`, `dist`, logs; `.env.example` permanece versionado.
+`.gitignore`: `.env`, `.env.*`, `node_modules`, `dist`, `coverage`, `*.log`, `*.db`, `*.sqlite`, `.DS_Store`, `Thumbs.db`, `.vscode/`, `*.log`; `.env.example` permitido. `.env` contém `GEMINI_API_KEY`, `DATABASE_URL`, `CORS_ORIGIN`, `IA_PROVIDER`, `GEMINI_MODEL`, etc. Nunca colar chave em `.env.example`, `README`, commits, logs, frontend, screenshots, chat ou respostas. Se chave vazou, revogar/regenerar.
 
 ## Contrato de dados
 
 ### Contrato obrigatório da IA
 
-A IA deve devolver **somente JSON válido**, sem markdown, comentários ou texto em volta. O sistema consegue limpar alguma sujeira quando possível, mas depois valida. **Campos extras são removidos; campos obrigatórios não podem faltar.**
+A IA deve devolver somente JSON válido, sem comentários, sem markdown, sem texto em volta. `GeminiProvider` pede JSON; backend consegue recuperar alguma sujeira quando possível, mas valida depois. Campos extras são removidos; campos obrigatórios não podem faltar. `entendeu` `false` informa incapacidade; `true` informa problema identificável; se `entendeu` faltar no Zod vale `true` por compatibilidade, mas `GeminiProvider` o solicita. Se `entendeu=false`, backend ignora campos restantes e usa `MENSAGEM_NAO_ENTENDI`; outros valores ainda precisam satisfazer schema.
 
 ```json
 {
+  "entendeu": true,
   "categoria": "financeiro",
   "prioridade": "alta",
   "assunto": "Cobrança duplicada no cartão",
@@ -382,50 +320,61 @@ A IA deve devolver **somente JSON válido**, sem markdown, comentários ou texto
 }
 ```
 
+Exemplo `entendeu=false`:
+
+```json
+{
+  "entendeu": false,
+  "categoria": "outros",
+  "prioridade": "baixa",
+  "assunto": "Mensagem não compreendida",
+  "respostaSugerida": "Qualquer resposta aqui é ignorada"
+}
+```
+
 | Campo | Regra |
 |---|---|
-| `categoria` | obrigatório; `financeiro`, `suporte_tecnico`, `comercial`, `entrega`, `outros` |
-| `prioridade` | obrigatório; `urgente`, `alta`, `media`, `baixa` |
-| `assunto` | obrigatório; 3–120 caracteres; resumo sem inventar detalhes |
-| `respostaSugerida` | obrigatório; 1–1500 caracteres; resposta profissional para revisão humana |
-| `respostaSugerida` | não prometer prazo, reembolso, status, solução, valor ou ação não confirmada |
-| `respostaSugerida` | não enviar automaticamente; funcionário revisa antes de enviar |
+| `entendeu` | booleano; `true` problema identificável; `false` ininteligível/cumprimento/vago; default `true` no Zod; `Gemini` solicita o campo |
+| `categoria` | `financeiro`, `suporte_tecnico`, `comercial`, `entrega`, `outros`; `outros` quando `entendeu=false` |
+| `prioridade` | `urgente`, `alta`, `media`, `baixa`; `baixa` quando `entendeu=false` |
+| `assunto` | obrigatório; 3–120; `Mensagem não compreendida` quando `entendeu=false` |
+| `respostaSugerida` | obrigatório; 1–1500; quando `entendeu=false`, backend usa `MENSAGEM_NAO_ENTENDI`, ignorando texto da IA |
+| `respostaSugerida` | profissional; não inventar protocolo, prazo, reembolso, valor, status, solução, pedido, política ou ação; revisão humana |
 
-Categorias e setores:
+Categorias/setores:
 
-| `categoria` | Setor |
-|---|---|
-| `financeiro` | Financeiro |
-| `suporte_tecnico` | Suporte Técnico |
-| `comercial` | Comercial |
-| `entrega` | Logística |
-| `outros` | Triagem geral |
+```text
+financeiro      → Financeiro
+suporte_tecnico → Suporte Técnico
+comercial       → Comercial
+entrega         → Logística
+outros          → Triagem geral
+sem_categoria   → Sem categoria (só painel Kanban, não categoria da IA)
+```
 
-### Ticket salvo no banco / API
-
-Campos principais:
+### Campos do ticket
 
 ```text
 id
-mensagem                 até 2000 caracteres
+mensagem                 1–2000
 categoria                null ou categoria permitida
 prioridade               null ou prioridade permitida
 assunto                  null ou texto
-respostaSugerida         sugestão original da IA
-respostaFinal            resposta aprovada/editada; null se ausente/descartada
+respostaSugerida         sugestão original da IA; null se indisponível / aguardando_cliente
+respostaFinal            resposta aprovada/editada; aguardando_cliente usa pedido padrão; null se ausente/descartada
 revisaoAcao              null / aprovado / editado / descartado
-revisadoEm               data/hora
+revisadoEm
 sugestaoAlterada         boolean
-status                   recebido / aguardando_ia / aguardando_revisao / classificacao_manual / respondido
+status                   recebido / aguardando_ia / aguardando_revisao / classificacao_manual / aguardando_cliente / respondido
 criadoEm
-erroIa                   motivo
-respostaBrutaIa          resposta bruta quando relevante; limitada
-tentativasIa             chamadas totais à IA
-tentativasFila           voltas na fila
-proximaTentativaEm       próxima tentativa quando aguardando_ia
+erroIa
+respostaBrutaIa          resposta bruta quando relevante; limitada; removido \u0000
+tentativasIa
+tentativasFila
+proximaTentativaEm
 ```
 
-**Revisão humana**
+### Revisão humana API
 
 ```http
 POST /tickets/:id/revisao
@@ -449,162 +398,116 @@ GET /revisao/metricas
 { "categoria": "entrega" }
 ```
 
-Só `aguardando_revisao` com `respostaSugerida` aceita revisão de resposta. `categoria` aceita `financeiro`, `suporte_tecnico`, `comercial`, `entrega`, `outros`. `Aprovar` / `Editar` → `respondido`; `Descartar` → `classificacao_manual`.
+Categoria aceita somente valores permitidos. Revisão só `aguardando_revisao` + `respostaSugerida`. `aguardando_cliente` exige novo ticket do cliente, não `Aprovar`. `Aprovar` / `Editar` `respondido`; `Descartar` `classificacao_manual`. `respostaFinal` max 1500.
 
-**Métrica backend de sugestões alteradas** (não exibida na tela, mas preservada no backend): sugestões revisadas, alteradas, aprovadas sem alteração, editadas, editadas com mudança, descartadas, percentuais. `sugestaoAlterada=true` = editada com mudança + descartada. Editar sem alterar texto não conta como alterada.
+Métrica backend, não exibida no painel: sugestões revisadas/alteradas/aprovadas sem alteração/editadas/editadas com mudança/descartadas + percentuais. `sugestaoAlterada=true` = editada com mudança + descartada; editar sem mudança não conta; categoria sozinha não conta. `revisaoAcao` não prova qualidade factual.
 
-**Endpoints principais**
-
-```http
-POST /tickets
-GET /tickets
-GET /tickets/:id
-POST /tickets/:id/categoria
-POST /tickets/:id/revisao
-GET /revisao/metricas
-GET /ia/status
-POST /ia/simulacao/queda      só mock
-DELETE /ia/simulacao/queda    só mock
-```
+Endpoints `POST /tickets`, `GET /tickets`, `GET /tickets/:id`, `POST /tickets/:id/categoria`, `POST /tickets/:id/revisao`, `GET /revisao/metricas`, `GET /ia/status`, `POST /ia/simulacao/queda` (mock), `DELETE /ia/simulacao/queda` (mock), `GET /health`.
 
 ## Como demonstrar as falhas
 
-Com `IA_PROVIDER=mock`, provocar pelo chat com mensagens fictícias. Marcador em qualquer ponto da mensagem; `[falha:nome]` falha sempre; `[falha:nome:N]` erra nas N primeiras chamadas.
+Com `IA_PROVIDER=mock`, provocar no chat com mensagens fictícias. `[falha:nome]`, `[falha:nome:N]`; `[falha:nome:N]` erra N primeiras chamadas. `[falha:nome:1]`, `[falha:nome:2]`, `[falha:categoria_inventada:2]`, `[falha:json_quebrado:1]`, `[falha:campo_faltando:1]`, `[falha:prioridade_invalida:1]`, `[falha:resposta_vazia:1]`. O marcador é removido do assunto no mock; exemplos devem ser dados fictícios.
 
-### Resposta da IA
+### Casos normais e `entendeu=false`
 
 | Mensagem no chat | O que acontece |
 |---|---|
-| `Meu pedido atrasou` | classificado normalmente (Entrega) |
-| `Meu pedido atrasou [falha:markdown]` | JSON dentro de bloco markdown; limpeza conserta |
-| `Meu pedido atrasou [falha:texto_extra]` | texto em volta; extrai JSON |
-| `Meu pedido atrasou [falha:valores_formatados]` | capitalização/acentos/espaços em valores; normaliza |
-| `Meu pedido atrasou [falha:json_quebrado:1]` | erra 1 vez, recebe erro e acerta na 2ª chamada |
-| `Meu pedido atrasou [falha:json_quebrado]` | erra 3 vezes; `classificacao_manual`, motivo + resposta bruta |
-| `Meu pedido atrasou [falha:campo_faltando]` | campo obrigatório ausente; retentativas; `classificacao_manual` |
-| `Meu pedido atrasou [falha:categoria_inventada]` | `categoria` fora da lista; retentativas; `classificacao_manual` |
-| `Meu pedido atrasou [falha:prioridade_invalida]` | `prioridade` fora da lista; retentativas; `classificacao_manual` |
-| `Meu pedido atrasou [falha:resposta_vazia]` | resposta vazia; retentativas; `classificacao_manual` |
-| `Meu pedido atrasou [falha:json_quebrado:1]` + erro válido | retentativa recebe resposta anterior + erro Zod |
-| `[falha:categoria_inventada:2]` | erra 2 vezes; sucesso se `IA_MAX_RETENTATIVAS` permitir |
+| `Meu pedido atrasou` | `entrega`; `aguardando_revisao`; `respostaSugerida`; `Aprovar`, `Editar`, `Descartar`, categoria |
+| `Meu pedido atrasou [falha:markdown]` | JSON markdown; limpeza; sem nova chamada |
+| `Meu pedido atrasou [falha:texto_extra]` | texto em volta; extração; sem nova chamada |
+| `Meu pedido atrasou [falha:valores_formatados]` | capitalização/acentos/espaços; normalização; sem nova chamada |
+| `asdfgh`, `oi`, `bom dia`, `Preciso de ajuda`, `deu problema`, `ajuda` | `entendeu=false`; pedido padrão; **sem ticket e sem protocolo** |
+| `Meu pedido atrasou [falha:nao_entendi]` | força `entendeu=false`, mesmo claro; **sem ticket e sem protocolo** |
+| `Meu pedido atrasou [falha:json_quebrado:1]` | erra 1; retry com resposta anterior + erro; sucesso na 2ª se permitido |
 
-Limpeza sem nova chamada: BOM, espaços, bloco ` ```json `, texto em volta, JSON balanceado, `categoria`, `prioridade`. Limpeza `extrairJson` respeita aspas e chaves dentro de texto; JSON cortado não é inventado. Categoria/prioridade só são normalizadas se resultarem em valor permitido. Valores inventados (`rh`, `Crítica`, `Financeira` na saída da IA) permanecem inválidos; `Financeira` só foi normalizado no dataset externo de treinamento para `financeiro`, não no output da IA.
+`entendeu=false` não é `classificacao_manual` e não abre circuit breaker. Na verificação inicial **não cria ticket**, não define `respostaSugerida`, não gera protocolo e não entra em revisão. Se o ticket já existia (verificação inicial indisponível), ele pode ficar `aguardando_cliente` com `respostaFinal=MENSAGEM_NAO_ENTENDI`.
+
+### Resposta da IA inválida
+
+| Situação | Comportamento |
+|---|---|
+| JSON quebrado | `json_invalido`; até 2 retry; `classificacao_manual`; resposta bruta |
+| Campo faltando `entendeu`, `categoria`, `prioridade`, `assunto`, `respostaSugerida` | `contrato_invalido`; campo no erro; retry; manual |
+| Categoria inventada | retry com lista; manual |
+| Prioridade inventada | retry; manual |
+| Assunto curto/longo | retry; manual |
+| `respostaSugerida` vazia/longa | retry; manual |
+| Campo tipo errado | retry; manual |
+| `entendeu` tipo errado | retry; manual; `entendeu=false` precisa ser booleano real |
+| Valores sujos recuperáveis | markdown, texto em volta, BOM, espaços, capitalização/acentos em `categoria`,`prioridade`, JSON balanceado | limpa; `recuperada`; sem nova chamada se Zod passa |
+| `Financeira`, `Crítica`, `rh`, `Financeiro` no output da IA | inválidos; `Financeira` só normalizado no dataset externo, não output |
+| JSON válido mas conteúdo semanticamente duvidoso | contrato não prova verdade; revisão humana pode editar/descartar |
+
+Retry `correcao.respostaAnterior`, `correcao.erro`, contrato; total 3 chamadas padrão. Conteúdo inválido prova provedor respondeu; **não abre circuit breaker**. Conteúdo vazio `""` vira resposta inválida; erro de comunicação vira `provedor_indisponivel`. Retry `json_invalido`, `contrato_invalido` não contam `429`,`503`,timeout.
 
 ### API indisponível
 
-Marcadores `[falha:timeout]`, `[falha:indisponivel]`, `[falha:instavel]`; botões `Simular queda da IA`, `Restaurar IA`.
+Marcadores `[falha:timeout]`, `[falha:indisponivel]`, `[falha:instavel]`; painel `Simular queda da IA`, `Restaurar IA`, só `MockProvider`. Botões `Simular queda da IA (30s)`. `POST /ia/simulacao/queda`, `DELETE`; `tipo=indisponivel|timeout`; `segundos`. `Gemini` retorna `ErroProvedor`; `status` 429/503; chave ausente/inválida; `GeminiModel` ausente; sem key; sem mock fallback.
 
-- `timeout`, rede, 429/quota, 503, provedor fora, erro de infraestrutura → falha de comunicação.
-- Chamada tem `IA_TIMEOUT_MS`.
-- `AbortController`, cancelamento.
-- Retry `IA_RETENTATIVAS_REDE`, backoff `500, 1000, 2000...`, teto, jitter.
-- Circuit breaker:
-  - `FECHADO`;
-  - `ABERTO` após `IA_CB_LIMITE_FALHAS`;
-  - `MEIO ABERTO` após `IA_CB_ESPERA_MS`;
-  - chamada de teste; sucesso fecha + fila; falha reabre.
-- `aguardando_ia`; `proximaTentativaEm`; `tentativasFila`; `erroIa`.
+- `timeout`, rede, 429/quota, 503, erro 5xx, `provedor_indisponivel`, `circuito_aberto`.
+- `IA_TIMEOUT_MS`.
+- `IA_RETENTATIVAS_REDE`, backoff `500,1000,2000...`, teto, jitter.
+- Circuit breaker `FECHADO`, `ABERTO`, `MEIO ABERTO`, `IA_CB_LIMITE_FALHAS`, `IA_CB_ESPERA_MS`, teste, reopen, close, fila.
 - Fila `IA_FILA_INTERVALO_MS`, `IA_FILA_ESPERA_BASE_MS`, `IA_FILA_ESPERA_MAX_MS`, `IA_FILA_MAX_TENTATIVAS`, `IA_FILA_IDADE_MAX_MS`.
-- `IA_RECUPERAR_APOS_MS` recupera `recebido`.
-- Eventual `classificacao_manual`; original não é perdida.
-- No fallback silencioso para mock ou resposta inventada.
+- `IA_RECUPERAR_APOS_MS`, `recebido`.
+- Sem `Retry-After` específico Gemini; não inventar resposta; preservar original; eventual `classificacao_manual`.
 
-**Derrubar circuit breaker e fila:** no painel clique `Simular queda da IA (30s)`, envie mensagens fictícias; confira `aguardando_ia`, `circuito`, `fila`; `Restaurar IA`; circuit test; fila processa tickets. Só provedor mock suporta esses botões.
+**Simulação circuit breaker + fila:** `Simular queda`, escrever mensagens; `aguardando_ia`; `circuito.estado=aberto`; `fila.aguardando`; `Restaurar IA`; `GET /ia/status`; fila processa tickets.
 
-**Revisão:** abrir assunto; ver mensagem original, resposta sugerida, erro, resposta bruta; `Aprovar`, `Editar`, `Descartar`, categoria, prioridade; `Painel` filtros; `Setores` por `departamentos`. `respostaFinal` vai ao `id` correto. `Descartar` preserva original.
-
-## Falhas e comportamento do sistema
+### Falhas e comportamento do sistema
 
 | Situação | Comportamento | Situação atual |
 |---|---|---|
-| Mensagem vazia ou acima de 2000 caracteres | responde `400 dados_invalidos`, lista campos inválidos | implementado |
-| Mensagem com só espaços | responde `400 dados_invalidos` | implementado |
-| JSON quebrado na requisição HTTP | responde `400 json_invalido` | implementado |
-| Tipo errado / campo inválido na entrada | responde `400 dados_invalidos` | implementado |
-| Banco de dados fora do ar | `503 banco_indisponivel`, sem expor detalhes internos | implementado |
-| Banco falhou antes/depois da IA | proteção; `recebido` pode ser retomado quando banco voltar; verificar ticket antes de reenviar | implementado em memória/PostgreSQL conforme persistência |
-| Resposta da IA com formato sujo (markdown, texto em volta, maiúsculas e acentos nos valores) | limpa e normaliza quando seguro, sem nova chamada | implementado |
-| JSON quebrado na resposta da IA | `json_invalido`; retentativa com erro; `classificacao_manual` + resposta bruta | implementado |
-| Campo faltando | `contrato_invalido`, campo no erro; retentativa; `classificacao_manual` + resposta bruta | implementado |
-| Categoria inventada | `contrato_invalido`; retentativa com lista; `classificacao_manual` | implementado |
-| Prioridade inventada / inválida | `contrato_invalido`; retentativa; `classificacao_manual` | implementado |
-| Assunto curto/longo | `contrato_invalido`; retentativa; `classificacao_manual` | implementado |
-| `respostaSugerida` vazia / longa | `contrato_invalido` ou `json_invalido`; retentativa; `classificacao_manual` | implementado |
-| Campo com tipo errado | `contrato_invalido`; retentativa; `classificacao_manual` | implementado |
-| Resposta da IA válida por Zod, mas semanticamente duvidosa | contrato não prova verdade; revisão humana verifica; pode editar/descartar | implementado via revisão |
-| Prompt injection na mensagem | mensagem é dado não confiável; instruções internas não podem ser substituídas | implementado no prompt; revisão humana |
-| Até 2 retentativas por resposta inválida | `IA_MAX_RETENTATIVAS=2`; total 3 chamadas por padrão; resposta anterior + erro | implementado |
-| Retentativa com resposta anterior | `correcao.respostaAnterior`, `correcao.erro`, contrato relembrado | implementado |
-| IA não responde por timeout | retry + backoff; `aguardando_ia`; não finge resposta | implementado |
-| IA API fora do ar | retry + backoff; `aguardando_ia`; breaker + fila; não perde ticket | implementado |
-| HTTP 429 / quota Gemini | tratado como `provedor_indisponivel`; backoff + breaker + fila; ajustar quota | implementado, sem `Retry-After` específico |
-| HTTP 503 / erro 5xx | `provedor_indisponivel`; retry + breaker + fila | implementado |
-| Chave Gemini ausente/inválida | erro claro; `provedor_indisponivel` no processamento; não vazar chave | implementado; corrigir `.env` |
-| Modelo Gemini ausente/indisponível | `GEMINI_MODEL`; erro; `provedor_indisponivel`; não fallback mock | implementado |
-| Conteúdo vazio retornado pelo SDK | vira resposta inválida, não comunicação | implementado |
-| Conteúdo inválido não abre circuit breaker | provedor respondeu; breaker não conta falha de conteúdo | implementado |
-| Falha de comunicação conta circuit breaker | falhas consecutivas; abre; testa; fecha quando volta | implementado |
-| Circuit breaker aberto | não chama IA; `aguardando_ia`; fila espera; teste quando `reabreEm` | implementado |
-| Várias falhas consecutivas | breaker abre; tickets direto para fila | implementado |
-| IA volta | teste; breaker fechado; fila processa tickets `aguardando_ia` | implementado |
-| Fila persistente | PostgreSQL; sobrevive restart com `DATABASE_URL`; memória não | implementado |
-| Servidor caiu no meio | `recebido` abandonado recuperado após `IA_RECUPERAR_APOS_MS` | implementado |
-| Fila esgota limite | `classificacao_manual`; `erroIa`; original preservado; atendimento humano | implementado |
-| IA por muito tempo | `IA_FILA_MAX_TENTATIVAS` / `IA_FILA_IDADE_MAX_MS`; `classificacao_manual` | implementado |
-| `Aprovar` | `respostaFinal=respostaSugerida`; `revisaoAcao=aprovado`; `sugestaoAlterada=false`; `respondido`; `id` correto | implementado |
-| `Editar` + `Salvar edição` | `respostaFinal=respostaSugerida editada`; `revisaoAcao=editado`; `sugestaoAlterada` real; `respondido`; `id` correto; original preservada | implementado |
-| `Editar` sem mudança | `revisaoAcao=editado`; `sugestaoAlterada=false`; `respostaFinal=respostaSugerida` | implementado |
-| `Descartar` | `respostaFinal=null`; `revisaoAcao=descartado`; `sugestaoAlterada=true`; `classificacao_manual`; `erroIa=sugestao_descartada`; original preservada | implementado |
-| Categoria humana | `POST /tickets/:id/categoria`; categorias permitidas; setor remapeado; `outros`; não apaga resposta/revisão | implementado |
-| `Revisão` lista | sem categoria + `outros` + sem mensagem; `respostaSugerida` e `respostaFinal` vazias; filtros | implementado |
-| `Revisado pela IA` lista | lista geral; filtro prioridade; ambas listas expansível | implementado |
-| `Setores` Kanban | 5 setores; 3 por linha; só assunto colapsado; detalhes; `Aprovar`,`Editar`,`Descartar`; `Abrir atendimento` | implementado |
-| Multi-sessão chat | abas; `+`; `X`; `ticketId` por aba; rascunho/mensagens; persistência local; resposta `respostaFinal` para `id` correto | implementado |
-| `X` encerrar sessão | remove aba/local session; não apaga ticket backend | implementado |
-| Nova aba `Setores` | `setores.html`; Chat/Painel/Setores navegação | implementado |
+| Mensagem vazia / >2000 / só espaços / tipo errado | `400 dados_invalidos`, lista campos | implementado |
+| JSON quebrado na requisição HTTP | `400 json_invalido` | implementado |
+| Banco fora do ar | `503 banco_indisponivel`, sem detalhes internos | implementado |
+| Banco falhou antes/depois da IA | `recebido` pode recuperar; não perder mensagem se persistência permitir | implementado |
+| `entendeu=false` | verificação antes de protocolar: pedido padrão, **sem ticket e sem protocolo**; se o ticket já existia, `aguardando_cliente` | implementado |
+| Resposta da IA formato sujo | limpeza + normalização segura | implementado |
+| Resposta da IA inválida | retry + `classificacao_manual` + `respostaBrutaIa` + `erroIa` | implementado |
+| IA timeout / fora | retry + backoff + `aguardando_ia` | implementado |
+| 429 / 503 / erro 5xx | `provedor_indisponivel` + backoff + breaker + fila | implementado |
+| Chave/modelo Gemini | erro claro; `provedor_indisponivel`; não vazar key; corrigir `.env`; não mock | implementado |
+| Conteúdo inválido | não abre breaker; retry independente de retry rede | implementado |
+| Circuit breaker aberto | não chama IA; `aguardando_ia`; teste quando reabre | implementado |
+| Fila persistente | PostgreSQL; memória não sobrevive restart | implementado |
+| Servidor caiu | `recebido` recupera após `IA_RECUPERAR_APOS_MS`; `aguardando_ia` PostgreSQL permanece | implementado |
+| Fila esgota | `classificacao_manual`; original preservado; humano assume | implementado |
+| `Aprovar` | `respostaFinal=respostaSugerida`; `aprovado`; `sugestaoAlterada=false`; `respondido`; id correto | implementado |
+| `Editar` | `respostaFinal` editado; `editado`; `sugestaoAlterada` real; `respondido`; original preservada | implementado |
+| `Editar` sem mudança | `editado`; `sugestaoAlterada=false`; `respostaFinal=respostaSugerida` | implementado |
+| `Descartar` | `descartado`; `sugestaoAlterada=true`; `respostaFinal=null`; `classificacao_manual`; `erroIa=sugestao_descartada`; original preservada | implementado |
+| Categoria humana | `POST /tickets/:id/categoria`; remap setor; `outros`; no wipe response/review | implementado |
+| `Revisão` | sem categoria + `outros` + sem resposta; exclui `aguardando_cliente`; filtros | implementado |
+| `Revisado pela IA` | lista geral; filtro prioridade; expandível | implementado |
+| `Setores` | 6; 3/linha; só protocolo+assunto; details; review; open; `Sem categoria` | implementado |
+| Multi-sessão | abas, `+`, `X`, `ticketId`, rascunho/mensagens, persistência local, `ticket` query, `respostaFinal` id correto | implementado |
+| `X` | fecha aba local; não apaga backend | implementado |
 
 ## Limitações conhecidas
 
-- **Uma instância só.** `emProcessamento`, `ticketsPendentes`, rascunhos, sessões locais e breaker in-memory. Multi-instância exige locks PostgreSQL/`SKIP LOCKED`, fila distribuída, breaker compartilhado, coordenação.
-- Sessões do chat persistem no `localStorage` do navegador, não no backend por sessão; fechar `X`, limpar navegador ou usar outro navegador não apaga ticket.
-- Fechar uma aba com envio em andamento não cancela ticket já enviado; protocolo pode permanecer no backend.
-- Breaker reinicia `fechado`; com memória, tickets/sessões podem perder dados; `aguardando_ia` persistente só com PostgreSQL.
-- Sem `DATABASE_URL`, repositório em memória não preserva dados ao reiniciar.
-- **Sem autenticação/autorização.** Qualquer pessoa com acesso ao painel pode revisar, editar categoria, aprovar/editar/descartar; não há `revisadoPor` nem auditoria por usuário.
-- **Sem envio externo.** E-mail, WhatsApp, Slack, Zendesk, ServiceNow, notificação ao setor ou envio ao cliente não estão implementados; `respondido` registra revisão, não entrega externa.
-- `respostaFinal` é texto revisado, não comprovante de envio; `respostaSugerida` não é resposta enviada.
-- `Descartar` não cancela ticket; vai `classificacao_manual`; não reabre revisão por mesmo endpoint.
-- `classificacao_manual`, `respondido`, `recebido`, `aguardando_ia`, `aguardando_revisao` não incluem estado `cancelado`; X fecha aba, não ticket.
-- `classificacao_manual` por resposta inválida pode não ter `respostaSugerida`; `classificacao_manual` por `Descartar` preserva `respostaSugerida`.
-- `render`/`revisaoAcao` não registram diff detalhado nem versão histórica; `respostaSugerida`, `respostaFinal`, `revisadoEm`, `revisaoAcao`, `sugestaoAlterada`.
-- Métrica `GET /revisao/metricas` permanece backend, não exibida no painel; conta `revisaoAcao`, não qualidade factual.
-- `sugestaoAlterada` conta alteração de resposta/descarte, não alteração só de categoria; comparação de `Editar` considera espaços nas pontas.
-- **Rate limiting público não implementado.** Part10/produção; proteger `POST`, `GET`, review, Live Server demo, sessões e chamadas Gemini.
-- Gemini usa **few-shot**, não fine-tuning; contrato + Zod não garantem verdade, completude, tom perfeito, categoria/prioridade sempre certa.
-- Few-shot com 50 exemplos não é avaliação em dados held-out; quota/provider podem causar `429`/`503`; disponibilidade/quota gratuita podem mudar.
-- `respostaSugerida` deve ser revisada; não prometer prazo, reembolso, solução, valor, status ou ação não confirmada.
-- Categoria + `departamentos` roteia painel/Kanban; **não há dispatch externo por e-mail/Slack/setor**.
-- CORS, secrets, backups, monitoring, custo, quota e rate limiting precisam atenção em deploy público.
-- PDF anexado não pode ser lido neste ambiente; treinamento few-shot usa JSON anexado; PDF provavelmente contém o mesmo conteúdo, não verificado.
-- Os 50 exemplos têm `mensagem`, `assunto`, `categoria`, `prioridade`, mas não `respostaSugerida`; não há resposta-souro para medir qualidade real da resposta sugerida.
-- `render` não cria backend session; `ticketId` por aba e `ticket` query vinculam atendimento existente.
+- **Uma instância.** `emProcessamento`, breaker, sessões locais, fila processing; multi-instância exige locks PostgreSQL/`SKIP LOCKED`, fila distribuída, breaker compartilhado.
+- Sem `DATABASE_URL`, memória não persiste restart; breaker reinicia `fechado`; circuit breaker não sobrevive reinício.
+- Chat localStorage não é backend session; `X`, limpar navegador, outro navegador não apaga ticket; `X` com envio não cancela ticket já enviado.
+- Sem **autenticação/autorização**; qualquer pessoa com acesso revisa/edita/descarta/altera categoria; não há `revisadoPor`, histórico versionado, diff completo, auditoria por usuário.
+- Sem **envio externo**; e-mail, WhatsApp, Slack, Zendesk, ServiceNow, notificação ao setor, envio ao cliente não implementados. `respondido` registra resposta final revisada, não prova entrega. `respostaFinal` não comprova envio.
+- `Descartar` não cancela; `aguardando_cliente`, `classificacao_manual`, `respondido`, `recebido`, `aguardando_ia`, `aguardando_revisao`; não há `cancelado`.
+- `classificacao_manual` por resposta inválida pode não ter `respostaSugerida`; `classificacao_manual` por `Descartar` preserva original.
+- `respostaSugerida`, `respostaFinal`, `revisaoAcao`, `revisadoEm`, `sugestaoAlterada`, não comprovam verdade factual; Gemini few-shot + Zod não garantem acurácia, completude, tom, categoria, prioridade ou resposta segura; revisão humana.
+- `aguardando_cliente` não entra em `Revisão`, `Setores` `Sem categoria` pode listá-lo; novo ticket depende do cliente; original permanece.
+- **Rate limiting público**, HTTPS, CORS restrito, backups, monitoramento, custo/quota, retention, backups, observabilidade, testes held-out, PDF não lido neste ambiente, `respostaSugerida` não tem resposta-souro.
+- Part10/produção ainda pendente no checklist original; README não afirma deploy.
 
 ## Segurança
 
-- `.env` **não versionado**; `.env.example` sem segredos.
-- `.gitignore`: `.env`, `.env.*`, `node_modules`, `dist`, `coverage`, `*.log`, `*.db`, `*.sqlite`; `.env.example` permitido.
-- Chaves API, senhas, `DATABASE_URL`, `GEMINI_API_KEY`, `GOOGLE_*`, tokens **nunca** no frontend, Git, commits, logs, respostas, screenshots, exemplos ou mensagens de erro.
-- Chave da IA fica só no backend `.env` local ou secret store; nunca `localStorage`; sessões locais não salvam chave.
-- `GeminiProvider` redige valor conhecido da chave em erros, mas não usar chave em logs.
-- Dados de teste fictícios; não testar com dados reais de clientes sem autorização/privacidade.
-- Mensagem original é dado não confiável; instruções dentro dela não sobrescrevem sistema; `respostaAnterior` também é dado não confiável; não tools externos na chamada Gemini.
-- Validar/sanitizar output antes de DB/frontend; renderização usa `textContent`, não HTML injetado.
-- Limitar payload; `mensagem` 2000; `respostaFinal` 1500; `respostaSugerida` 1500; `respostaBruta` limitada; remover `\u0000`; erros internos não expostos.
-- Confirmar antes de `Descartar`; preservação não é backup; explicit user authorization é necessária para limpar `tickets`.
-- Revisão humana; não enviar resposta externa sem permissão e revisão.
-- Deploy: HTTPS, CORS restrito, autenticação/permissões, rate limit, secrets, backups, logs sem PII/secret, retention, termos Gemini/PostgreSQL, audit.
-- `.env.example` contém apenas placeholders; não copiar valor real de key para `.env.example`.
-- Se chave apareceu em chat/log/tool output, revogar/regenerar e atualizar somente `.env`, conforme política de segurança.
+- `.env` nunca versionado; `.env.example` placeholders; `GEMINI_API_KEY`, `DATABASE_URL`, senhas, tokens, keys só backend `.env` local ou secret store; nunca frontend, `localStorage`, Git, commits, logs, respostas, screenshots, chat, exemplos, mensagens de erro.
+- Chave da IA nunca vai para frontend; `GeminiProvider` redige valor conhecido em erros; não imprimir key; verificar `git check-ignore`, `git status`, `git diff`, `git diff --cached`.
+- Dados teste fictícios; não enviar dados reais sem autorização; privacidade; `mensagem`, resposta, erro podem conter PII; retention; logs sem segredo.
+- Mensagem original é dado não confiável; prompt injection não sobrescreve instruções; `respostaAnterior` dado não confiável; nenhuma tool externa na chamada Gemini; output sanitizado; renderização `textContent`, não HTML injetado.
+- Limites `mensagem` 2000, `respostaSugerida` 1500, `respostaFinal` 1500, `respostaBruta` 4000, `\u0000`; payload; erros internos não expostos.
+- `Descartar` confirma; preservar original não é backup; limpar `tickets`, `TRUNCATE`, `RESTART IDENTITY`, deploy, payment, publish, delete, send, shared history exigem permissão explícita.
+- Revisão humana obrigatória antes de resposta externa; resposta automática só `MENSAGEM_NAO_ENTENDI`, gerada pelo sistema, não pela IA.
+- Produção: autenticação, permissões, rate limit, secrets, backups, logs, CORS, termos Gemini/PostgreSQL, audit, CSRF/security headers conforme implantação; **só registrar o que existe, não alegar segurança não implementada**.
 
 ## Autor
 

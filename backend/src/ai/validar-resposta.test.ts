@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { MENSAGEM_NAO_ENTENDI } from "./nao-entendi";
 import { analisarResposta, extrairJson, normalizarValores } from "./validar-resposta";
 
 const objeto = {
@@ -105,5 +106,34 @@ describe("analisarResposta", () => {
 
     expect(analisarResposta("[1, 2]")).toMatchObject({ ok: false, motivo: "contrato_invalido" });
     expect(analisarResposta("42")).toMatchObject({ ok: false, motivo: "contrato_invalido" });
+  });
+});
+
+describe("analisarResposta: a IA avisa que não entendeu a mensagem", () => {
+  const completa = { categoria: "financeiro", prioridade: "alta", assunto: "Cobrança", respostaSugerida: "Vamos verificar." };
+
+  it("entendeu false vira o resultado padrão com o texto fixo, ignorando o resto", () => {
+    const r = analisarResposta(JSON.stringify({ ...completa, entendeu: false, respostaSugerida: "Texto que a IA inventou" }));
+    expect(r).toMatchObject({ ok: true, classificacao: { entendeu: false, categoria: "outros", prioridade: "baixa", assunto: "Mensagem não compreendida" } });
+    if (r.ok) expect(r.classificacao.respostaSugerida).toBe(MENSAGEM_NAO_ENTENDI);
+  });
+
+  it("entendeu false vale mesmo com os outros campos faltando ou inválidos", () => {
+    expect(analisarResposta(JSON.stringify({ entendeu: false }))).toMatchObject({ ok: true, classificacao: { entendeu: false } });
+    expect(analisarResposta(JSON.stringify({ entendeu: false, categoria: "rh", prioridade: "Crítica" }))).toMatchObject({ ok: true });
+  });
+
+  it("entendeu false também é aceito dentro de markdown e com texto em volta", () => {
+    const r = analisarResposta('Claro!\n```json\n{"entendeu": false}\n```');
+    expect(r).toMatchObject({ ok: true, recuperada: true, classificacao: { entendeu: false } });
+  });
+
+  it("entendeu true (ou ausente) segue o fluxo normal", () => {
+    expect(analisarResposta(JSON.stringify({ ...completa, entendeu: true }))).toMatchObject({ ok: true, classificacao: { entendeu: true, categoria: "financeiro" } });
+    expect(analisarResposta(JSON.stringify(completa))).toMatchObject({ ok: true, classificacao: { entendeu: true } });
+  });
+
+  it("entendeu com tipo errado é resposta inválida (a IA será corrigida e chamada de novo)", () => {
+    expect(analisarResposta(JSON.stringify({ ...completa, entendeu: "false" }))).toMatchObject({ ok: false, motivo: "contrato_invalido" });
   });
 });

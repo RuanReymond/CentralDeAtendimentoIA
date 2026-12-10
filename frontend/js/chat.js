@@ -47,10 +47,11 @@ function carregarEstado() {
     const dados = JSON.parse(localStorage.getItem(CHAVE_ARMAZENAMENTO));
     if (!dados || !Array.isArray(dados.sessoes)) return null;
     const sessoes = dados.sessoes.map(restaurarSessao).filter(Boolean);
-    if (!sessoes.length) return null;
+    // Lista vazia salva = o usuário encerrou todos os atendimentos; continua vazio ao recarregar.
+    if (!sessoes.length && dados.sessoes.length) return null;
 
-    const maiorId = Math.max(...sessoes.map((s) => s.id));
-    const ativa = sessoes.some((s) => s.id === dados.sessaoAtiva) ? dados.sessaoAtiva : sessoes[0].id;
+    const maiorId = sessoes.reduce((maior, sessao) => Math.max(maior, sessao.id), 0);
+    const ativa = sessoes.some((s) => s.id === dados.sessaoAtiva) ? dados.sessaoAtiva : (sessoes[0]?.id ?? null);
     return { sessoes, sessaoAtiva: ativa, proximoSessaoId: Math.max(Number(dados.proximoSessaoId) || 0, maiorId + 1) };
   } catch {
     return null; // sem armazenamento ou dado corrompido: começa do zero
@@ -70,12 +71,6 @@ const sessoes = estadoSalvo ? estadoSalvo.sessoes : [criarSessao(1)];
 let sessaoAtiva = estadoSalvo ? estadoSalvo.sessaoAtiva : 1;
 let proximoSessaoId = estadoSalvo ? estadoSalvo.proximoSessaoId : 2;
 
-function obterTicketIdDaUrl() {
-  const valor = new URLSearchParams(window.location.search).get("ticket");
-  const id = Number(valor);
-  return valor !== null && Number.isInteger(id) && id >= 1 ? id : null;
-}
-
 // ---------- Sessões ----------
 
 function sessaoPorId(id) {
@@ -88,7 +83,12 @@ function sessaoAtual() {
 
 function renderMensagens() {
   lista.replaceChildren();
-  for (const mensagem of sessaoAtual().mensagens) {
+  const atual = sessaoAtual();
+  // Sem atendimento aberto: só a barra de abas com o botão "+" fica visível.
+  lista.hidden = !atual;
+  form.hidden = !atual;
+  if (!atual) return;
+  for (const mensagem of atual.mensagens) {
     const li = document.createElement("li");
     li.className = "balao " + mensagem.tipo;
     if (mensagem.rotulo) {
@@ -153,8 +153,8 @@ function renderAbas() {
 
 function atualizarControles() {
   const atual = sessaoAtual();
-  campo.disabled = atual.enviando;
-  botao.disabled = atual.enviando;
+  campo.disabled = !atual || atual.enviando;
+  botao.disabled = !atual || atual.enviando;
 }
 
 function render() {
@@ -175,8 +175,8 @@ function adicionarBalao(texto, tipo, sessaoId = sessaoAtiva, rotulo) {
 
 function trocarSessao(id) {
   const atual = sessaoAtual();
-  atual.texto = campo.value;
-  if (atual.id === id) return;
+  if (atual) atual.texto = campo.value;
+  if (sessaoAtiva === id) return;
 
   const proxima = sessaoPorId(id);
   if (!proxima) return;
@@ -187,7 +187,7 @@ function trocarSessao(id) {
 }
 
 function novaSessao() {
-  sessaoAtual().texto = campo.value;
+  if (sessaoAtual()) sessaoAtual().texto = campo.value;
   const sessao = criarSessao(proximoSessaoId++);
   sessoes.push(sessao);
   trocarSessao(sessao.id);
@@ -203,9 +203,8 @@ function encerrarSessao(id) {
   sessoes.splice(posicao, 1);
 
   if (!sessoes.length) {
-    const sessao = criarSessao(proximoSessaoId++);
-    sessoes.push(sessao);
-    sessaoAtiva = sessao.id;
+    // Último atendimento encerrado: não cria outro sozinho; fica só a barra com "+".
+    sessaoAtiva = null;
     campo.value = "";
   } else if (eraAtiva) {
     const proxima = sessoes[Math.max(0, posicao - 1)] || sessoes[0];
@@ -219,11 +218,23 @@ function encerrarSessao(id) {
 
 // ---------- Resposta do atendente chegando na aba do ticket ----------
 
+// Resposta que já pode ser mostrada ao cliente: a que o atendente aprovou/editou ("respondido") ou o pedido
+// automático da IA para o cliente descrever o problema de novo ("aguardando_cliente").
+function respostaDisponivel(ticket) {
+  return Boolean(ticket.respostaFinal) && (ticket.status === "respondido" || ticket.status === "aguardando_cliente");
+}
+
 function entregarResposta(sessao, ticket) {
   sessao.ticketsPendentes = sessao.ticketsPendentes.filter((id) => id !== ticket.id);
   const estaAberta = sessao.id === sessaoAtiva;
   if (!estaAberta) sessao.novaResposta = true;
-  adicionarBalao(ticket.respostaFinal, "atendente", sessao.id, `Atendente · ${formatarProtocolo(ticket.id)}`);
+  const naoEntendeu = ticket.status === "aguardando_cliente";
+  adicionarBalao(
+    ticket.respostaFinal,
+    naoEntendeu ? "sistema" : "atendente",
+    sessao.id,
+    `${naoEntendeu ? "Assistente virtual" : "Atendente"} · ${formatarProtocolo(ticket.id)}`,
+  );
 }
 
 let buscandoRespostas = false;
@@ -247,7 +258,7 @@ async function buscarRespostas() {
           // o ticket não existe mais no backend: para de esperar por ele
           sessao.ticketsPendentes = sessao.ticketsPendentes.filter((id) => id !== ticketId);
           mudou = true;
-        } else if (ticket.status === "respondido" && ticket.respostaFinal) {
+        } else if (respostaDisponivel(ticket)) {
           entregarResposta(sessao, ticket);
         } else if (ticket.status === "respondido") {
           sessao.ticketsPendentes = sessao.ticketsPendentes.filter((id) => id !== ticketId);
@@ -283,13 +294,18 @@ form.addEventListener("submit", async (e) => {
 
   try {
     const ticket = await criarTicket(texto);
-    sessao.ticketId = ticket.id;
-    sessao.ticketsPendentes.push(ticket.id);
-    adicionarBalao(
-      `Recebemos sua mensagem. Protocolo ${formatarProtocolo(ticket.id)}. Um atendente responde em breve.`,
-      "sistema",
-      sessaoId,
-    );
+    if (ticket && ticket.protocolado === false) {
+      // A IA não entendeu: nada foi protocolado. Só pede para o cliente descrever de novo.
+      adicionarBalao(ticket.mensagem || "Não consegui entender o seu problema. Pode descrevê-lo novamente?", "sistema", sessaoId);
+    } else {
+      sessao.ticketId = ticket.id;
+      sessao.ticketsPendentes.push(ticket.id);
+      adicionarBalao(
+        `Recebemos sua mensagem. Protocolo ${formatarProtocolo(ticket.id)}. Um atendente responde em breve.`,
+        "sistema",
+        sessaoId,
+      );
+    }
   } catch (erro) {
     adicionarBalao(`Sua mensagem não foi enviada. ${erro.message} Tente novamente.`, "sistema", sessaoId);
     sessao.texto = texto; // devolve o texto para o cliente não precisar digitar de novo
@@ -308,7 +324,9 @@ form.addEventListener("submit", async (e) => {
 });
 
 campo.addEventListener("input", () => {
-  sessaoAtual().texto = campo.value;
+  const atual = sessaoAtual();
+  if (!atual) return;
+  atual.texto = campo.value;
   salvarEstado();
 });
 
@@ -326,27 +344,7 @@ document.addEventListener("visibilitychange", () => {
   if (!document.hidden) buscarRespostas();
 });
 
-const ticketIdDaUrl = obterTicketIdDaUrl();
-if (ticketIdDaUrl !== null) {
-  const sessaoComTicket = sessoes.find((sessao) => sessao.ticketId === ticketIdDaUrl);
-  if (sessaoComTicket) {
-    sessaoAtiva = sessaoComTicket.id;
-    sessaoComTicket.novaResposta = false;
-  } else {
-    const sessaoVazia = sessoes.find((sessao) => sessao.ticketId === null && sessao.mensagens.length === 1 && !sessao.enviando);
-    if (sessaoVazia) {
-      sessaoVazia.ticketId = ticketIdDaUrl;
-      sessaoAtiva = sessaoVazia.id;
-    } else {
-      const sessao = criarSessao(proximoSessaoId++);
-      sessao.ticketId = ticketIdDaUrl;
-      sessoes.push(sessao);
-      sessaoAtiva = sessao.id;
-    }
-  }
-}
-
 render();
-campo.value = sessaoAtual().texto;
+campo.value = sessaoAtual()?.texto ?? "";
 buscarRespostas();
 setInterval(buscarRespostas, INTERVALO_RESPOSTAS_MS);

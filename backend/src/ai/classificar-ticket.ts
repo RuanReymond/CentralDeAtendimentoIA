@@ -26,7 +26,8 @@ export interface ContextoClassificacao extends OpcoesClassificacao {
 
 type FalhaDeComunicacao = Extract<ResultadoClassificacao, { ok: false }>;
 
-// Classifica um ticket já salvo. Há três desfechos:
+// Classifica um ticket já salvo. Há quatro desfechos (o 0 é o caso especial "não entendi"):
+//  0. A IA entendeu que NÃO entendeu a mensagem: vai para "aguardando_cliente" com o pedido de esclarecimento como resposta.
 //  1. Deu certo: grava categoria, prioridade, assunto e resposta sugerida.
 //  2. A IA respondeu mal e não houve jeito (JSON inválido, valor fora da lista): vai para "classificacao_manual",
 //     com o motivo e a última resposta bruta guardados.
@@ -39,6 +40,14 @@ export async function classificarTicket(
   ctx: ContextoClassificacao,
 ): Promise<void> {
   const resultado = await classificarMensagem(provider, ticket.mensagem, ctx);
+
+  if (resultado.ok && !resultado.classificacao.entendeu) {
+    // A IA não entendeu o problema: o cliente recebe um pedido padrão para descrevê-lo de novo (sem esperar revisão).
+    const { assunto, respostaSugerida } = resultado.classificacao;
+    await repo.pedirEsclarecimento(ticket.id, { assunto, resposta: respostaSugerida, tentativas: resultado.tentativas });
+    console.log(`Ticket #${ticket.id}: a IA não entendeu a mensagem; o cliente foi convidado a descrever o problema novamente`);
+    return;
+  }
 
   if (resultado.ok) {
     const { categoria, prioridade } = resultado.classificacao;

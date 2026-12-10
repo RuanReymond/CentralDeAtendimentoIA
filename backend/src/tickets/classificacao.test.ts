@@ -7,11 +7,12 @@ import { InMemoryTicketRepository } from "./ticket.repository";
 import type { Ticket } from "./ticket.types";
 
 let app: ReturnType<typeof createApp>;
+let repo: InMemoryTicketRepository;
 
 beforeEach(() => {
   vi.spyOn(console, "log").mockImplementation(() => {});
   vi.spyOn(console, "warn").mockImplementation(() => {});
-  const repo = new InMemoryTicketRepository();
+  repo = new InMemoryTicketRepository();
   const servico = criarServicoIa(repo, new MockProvider({ latenciaMs: 30 }), {
     timeoutMs: 150,
     maxRetentativas: 2,
@@ -44,13 +45,11 @@ async function aguardarClassificacao(id: number): Promise<Ticket> {
 const enviar = async (mensagem: string) => (await request(app).post("/tickets").send({ mensagem })).body as Ticket;
 
 describe("classificação automática dos tickets", () => {
-  it("responde na hora com 'recebido' e depois o ticket é classificado", async () => {
+  it("verifica antes: se entendeu, já responde com o ticket classificado e o protocolo", async () => {
     const res = await request(app).post("/tickets").send({ mensagem: "Fui cobrado duas vezes no cartão" });
     expect(res.status).toBe(201);
-    expect(res.body).toMatchObject({ status: "recebido", categoria: null, tentativasIa: 0 });
-
-    const ticket = await aguardarClassificacao(res.body.id);
-    expect(ticket).toMatchObject({
+    expect(res.body).toMatchObject({
+      id: expect.any(Number),
       status: "aguardando_revisao",
       categoria: "financeiro",
       prioridade: "urgente",
@@ -58,7 +57,18 @@ describe("classificação automática dos tickets", () => {
       erroIa: null,
       respostaBrutaIa: null,
     });
-    expect(ticket.respostaSugerida).toBeTruthy();
+    expect(res.body.respostaSugerida).toBeTruthy();
+  });
+
+  it("se a IA não entende, não protocola e não cria ticket", async () => {
+    const res = await request(app).post("/tickets").send({ mensagem: "oi" });
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({
+      protocolado: false,
+      entendeu: false,
+      mensagem: expect.stringContaining("não consegui entender"),
+    });
+    expect(await repo.listar()).toEqual([]);
   });
 
   it.each(["markdown", "texto_extra", "valores_formatados"])(

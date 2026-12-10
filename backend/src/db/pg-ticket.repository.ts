@@ -6,6 +6,7 @@ import type {
   DadosClassificacao,
   FalhaClassificacao,
   NovoTicket,
+  PedidoEsclarecimento,
   Prioridade,
   RegistrarRevisao,
   RevisaoAcao,
@@ -103,6 +104,20 @@ export class PgTicketRepository implements TicketRepository {
         WHERE id = $1
         RETURNING *`,
       [id, falha.erro, falha.respostaBruta, falha.tentativas],
+    );
+    return rows[0] ? paraTicket(rows[0]) : undefined;
+  }
+
+  async pedirEsclarecimento(id: number, pedido: PedidoEsclarecimento): Promise<Ticket | undefined> {
+    const { rows } = await this.pool.query<LinhaTicket>(
+      `UPDATE tickets
+          SET status = 'aguardando_cliente', categoria = NULL, prioridade = NULL, assunto = $2,
+              resposta_sugerida = NULL, resposta_final = $3, revisao_acao = NULL, revisado_em = NULL,
+              sugestao_alterada = false, tentativas_ia = tentativas_ia + $4,
+              erro_ia = NULL, resposta_bruta_ia = NULL, proxima_tentativa_em = NULL, atualizado_em = now()
+        WHERE id = $1
+        RETURNING *`,
+      [id, pedido.assunto, pedido.resposta, pedido.tentativas],
     );
     return rows[0] ? paraTicket(rows[0]) : undefined;
   }

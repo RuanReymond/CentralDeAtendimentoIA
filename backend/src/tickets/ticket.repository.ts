@@ -4,6 +4,7 @@ import type {
   DadosClassificacao,
   FalhaClassificacao,
   NovoTicket,
+  PedidoEsclarecimento,
   RegistrarRevisao,
   StatusTicket,
   Ticket,
@@ -20,6 +21,8 @@ export interface TicketRepository {
   aplicarClassificacao(id: number, dados: DadosClassificacao, tentativas: number): Promise<Ticket | undefined>;
   // A IA não conseguiu: o ticket vai para "classificacao_manual" com o motivo e a resposta bruta guardados.
   enviarParaClassificacaoManual(id: number, falha: FalhaClassificacao): Promise<Ticket | undefined>;
+  // A IA não entendeu a mensagem: o ticket vira "aguardando_cliente" com o pedido de esclarecimento já como resposta.
+  pedirEsclarecimento(id: number, pedido: PedidoEsclarecimento): Promise<Ticket | undefined>;
   // A IA está indisponível: o ticket vira "aguardando_ia" e espera na fila até "proximaTentativaEm".
   enviarParaFila(id: number, agendamento: AgendamentoFila): Promise<Ticket | undefined>;
   // Tickets que a fila deve processar agora: "aguardando_ia" com a hora de tentar já chegada, e tickets
@@ -94,6 +97,24 @@ export class InMemoryTicketRepository implements TicketRepository {
       tentativasIa: t.tentativasIa + falha.tentativas,
       erroIa: falha.erro,
       respostaBrutaIa: falha.respostaBruta,
+      proximaTentativaEm: null,
+    }));
+  }
+
+  async pedirEsclarecimento(id: number, pedido: PedidoEsclarecimento): Promise<Ticket | undefined> {
+    return this.alterar(id, (t) => ({
+      status: "aguardando_cliente",
+      categoria: null,
+      prioridade: null,
+      assunto: pedido.assunto,
+      respostaSugerida: null,
+      respostaFinal: pedido.resposta,
+      revisaoAcao: null,
+      revisadoEm: null,
+      sugestaoAlterada: false,
+      tentativasIa: t.tentativasIa + pedido.tentativas,
+      erroIa: null,
+      respostaBrutaIa: null,
       proximaTentativaEm: null,
     }));
   }

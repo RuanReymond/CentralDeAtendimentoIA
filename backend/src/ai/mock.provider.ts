@@ -1,5 +1,6 @@
 import type { Categoria, DadosClassificacao, Prioridade } from "../tickets/ticket.types";
 import { ErroProvedor, type AiProvider, type OpcoesChamada } from "./ai.provider";
+import { ASSUNTO_NAO_ENTENDI, MENSAGEM_NAO_ENTENDI } from "./nao-entendi";
 
 // Comportamentos que o provedor simulado sabe imitar.
 export const MODOS_MOCK = [
@@ -15,6 +16,7 @@ export const MODOS_MOCK = [
   "timeout",
   "indisponivel",
   "instavel",
+  "nao_entendi", // não é falha: a IA responde direito dizendo que não entendeu a mensagem
 ] as const;
 export type ModoMock = (typeof MODOS_MOCK)[number];
 
@@ -50,6 +52,43 @@ function normalizar(texto: string): string {
 
 function contar(texto: string, palavras: string[]): number {
   return palavras.filter((palavra) => texto.includes(palavra)).length;
+}
+
+// ---------- "entendeu a mensagem?" (a IA simulada é simples; quem entende de verdade é o Gemini) ----------
+// Palavras que não dizem qual é o problema: cumprimentos, pedidos genéricos de ajuda e palavras de ligação.
+const SEM_CONTEUDO = new Set([
+  "oi", "ola", "bom", "boa", "dia", "tarde", "noite", "opa", "eai", "hey", "alo", "tudo", "bem",
+  "preciso", "precisava", "quero", "queria", "gostaria", "ajuda", "ajudar", "favor", "por", "pra", "para",
+  "de", "do", "da", "dos", "das", "um", "uma", "uns", "umas", "o", "a", "os", "as", "e", "ou", "que", "com",
+  "em", "no", "na", "nos", "nas", "meu", "minha", "seu", "sua", "isso", "isto", "essa", "esse", "aqui",
+  "me", "te", "se", "eu", "voce", "voces", "tem", "ter", "tenho", "ta", "esta", "estou", "mais", "muito",
+  "problema", "duvida", "questao", "coisa", "ajudem", "socorro", "teste",
+]);
+
+// "asdfgh" ou "kkkkkk" não são palavras: sem vogal, com 5+ consoantes seguidas ou com a mesma letra 4+ vezes.
+function pareceUmaPalavra(palavra: string): boolean {
+  return palavra.length >= 2 && /[aeiou]/.test(palavra) && !/[^aeiou]{5,}/.test(palavra) && !/(.)\1{3,}/.test(palavra);
+}
+
+// Sem nenhuma palavra-chave conhecida, a mensagem só é "entendida" se tiver pelo menos duas palavras com conteúdo real.
+export function mensagemCompreensivel(mensagem: string): boolean {
+  const texto = normalizar(mensagem);
+  const palavras = texto.match(/[a-z]+/g) ?? [];
+  const reconhecida = [...Object.values(PALAVRAS), ...Object.values(PALAVRAS_PRIORIDADE)].some((lista) => contar(texto, lista) > 0);
+  if (reconhecida) return true;
+  const conteudo = palavras.filter((p) => pareceUmaPalavra(p) && !SEM_CONTEUDO.has(p));
+  return new Set(conteudo).size >= 2;
+}
+
+// O que uma IA de verdade devolveria ao não entender: o sistema usa o aviso e ignora o resto.
+function respostaNaoEntendi(): string {
+  return JSON.stringify({
+    entendeu: false,
+    categoria: "outros",
+    prioridade: "baixa",
+    assunto: ASSUNTO_NAO_ENTENDI,
+    respostaSugerida: MENSAGEM_NAO_ENTENDI,
+  });
 }
 
 export function classificarPorPalavras(mensagem: string): DadosClassificacao {
@@ -164,6 +203,9 @@ export class MockProvider implements AiProvider {
     if (modo === "indisponivel") throw new ErroProvedor("Serviço de IA indisponível (503).", 503);
     if (modo === "timeout") return this.nuncaResponde(opcoes.signal);
 
+    // Não entendeu: ou foi pedido ([falha:nao_entendi]) ou a mensagem não tem conteúdo reconhecível.
+    if (modo === "nao_entendi" || (modo === "normal" && !mensagemCompreensivel(texto))) return respostaNaoEntendi();
+
     const dados = classificarPorPalavras(texto);
     const json = JSON.stringify(dados);
     switch (modo) {
@@ -196,7 +238,7 @@ export class MockProvider implements AiProvider {
   // No modo "instavel": na maior parte das vezes responde normal, às vezes sorteia uma falha.
   private sortearModo(): ModoMock {
     if (this.aleatorio() >= this.chanceFalha) return "normal";
-    const falhas = MODOS_MOCK.filter((m) => m !== "normal" && m !== "instavel");
+    const falhas = MODOS_MOCK.filter((m) => m !== "normal" && m !== "instavel" && m !== "nao_entendi");
     return falhas[Math.floor(this.aleatorio() * falhas.length)];
   }
 

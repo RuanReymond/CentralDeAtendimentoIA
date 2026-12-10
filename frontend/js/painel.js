@@ -196,10 +196,12 @@ function renderDistribuicao(todos) {
   todos.forEach((t) => { contagem[chaveCategoria(t)]++; });
 
   const urgentes = todos.filter((t) => t.prioridade === "urgente").length;
-  const pendentes = contagem.sem_categoria;
+  const aguardandoCliente = todos.filter((t) => t.status === "aguardando_cliente").length;
+  const pendentes = todos.filter((t) => chaveCategoria(t) === "sem_categoria" && t.status !== "aguardando_cliente").length;
   el("resumo").textContent = todos.length
     ? `${todos.length} ${todos.length === 1 ? "ticket" : "tickets"}, ${urgentes} ${urgentes === 1 ? "urgente" : "urgentes"}` +
-      (pendentes ? `, ${pendentes} sem categoria` : "")
+      (pendentes ? `, ${pendentes} sem categoria` : "") +
+      (aguardandoCliente ? `, ${aguardandoCliente} aguardando o cliente` : "")
     : "Nenhum ticket ainda.";
 
   const barra = el("barra");
@@ -271,7 +273,7 @@ function renderTabela(filtrados, {
     td.colSpan = 6;
     const grade = criar("div", "detalhe-grade");
     const a = criar("div"); a.append(criar("h2", "", "Mensagem do cliente"), criar("p", "", t.mensagem));
-    const b = criar("div"); b.append(criar("h2", "", "Resposta sugerida"), criar("p", "", t.respostaSugerida || "Ainda não disponível."));
+    const b = criar("div"); b.append(criar("h2", "", "Resposta sugerida"), criar("p", "", t.respostaSugerida || (t.status === "aguardando_cliente" ? "Sem sugestão: a IA não entendeu a mensagem." : "Ainda não disponível.")));
     if (t.respostaFinal) {
       b.append(criar("h2", "", "Resposta final"), criar("p", "resposta-final", t.respostaFinal));
     }
@@ -284,6 +286,16 @@ function renderTabela(filtrados, {
       }
     }
     grade.append(a, b);
+
+    // A IA não entendeu a mensagem: explica o que aconteceu e o que o cliente recebeu.
+    if (t.status === "aguardando_cliente") {
+      const c = criar("div");
+      c.append(
+        criar("h2", "", "A IA não entendeu a mensagem"),
+        criar("p", "", "O cliente recebeu um pedido para descrever o problema novamente. Quando ele responder, um novo ticket será criado.")
+      );
+      grade.append(c);
+    }
 
     // Ticket na fila: mostra por que está esperando e quando será tentado de novo.
     if (t.status === "aguardando_ia") {
@@ -331,6 +343,8 @@ function temMensagemParaResponder(t) {
 }
 
 function ticketPrecisaRevisao(t) {
+  // A IA não entendeu e já pediu ao cliente que explique de novo: não há nada para a equipe revisar até ele responder.
+  if (t.status === "aguardando_cliente") return false;
   return !t.categoria || t.categoria === "outros" || !temMensagemParaResponder(t);
 }
 

@@ -41,4 +41,11 @@ describe("classificacaoSchema", () => {
       expect("extra" in r.data).toBe(false);
     }
   });
+
+  it("entendeu vale true quando a IA não manda o campo, e só aceita booleano", () => {
+    const padrao = classificacaoSchema.safeParse(valida);
+    expect(padrao.success && padrao.data.entendeu).toBe(true);
+    expect(classificacaoSchema.safeParse({ ...valida, entendeu: false }).success).toBe(true);
+    expect(classificacaoSchema.safeParse({ ...valida, entendeu: "não" }).success).toBe(false);
+  });
 });

@@ -1,5 +1,7 @@
 import "dotenv/config";
 import { randomUUID } from "node:crypto";
+import { promises as fs } from "node:fs";
+import path from "node:path";
 import { Pool } from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { CATEGORIAS } from "../tickets/ticket.types";
@@ -132,7 +134,7 @@ describe.skipIf(!url)("PgTicketRepository (PostgreSQL real)", () => {
 
   it("aplica as migrações uma única vez e novos tickets começam com 0 tentativas", async () => {
     const { rows } = await pool.query<{ nome: string }>("SELECT nome FROM _migracoes ORDER BY nome");
-    expect(rows.map((r) => r.nome)).toEqual(["001_inicial.sql", "002_resposta_bruta_ia.sql", "003_fila_ia.sql", "004_revisao_humana.sql"]);
+    expect(rows.map((r) => r.nome)).toEqual(["001_inicial.sql", "002_resposta_bruta_ia.sql", "003_fila_ia.sql", "004_revisao_humana.sql", "005_aguardando_cliente.sql"]);
     expect((await repo.criar({ mensagem: "novo" })).tentativasIa).toBe(0);
   });
 
@@ -263,5 +265,49 @@ describe.skipIf(!url)("PgTicketRepository (PostgreSQL real)", () => {
     expect(await repo.contarAguardandoIa()).toBe(antes + 1);
     await repo.atualizarStatus(t.id, "classificacao_manual");
     expect(await repo.contarAguardandoIa()).toBe(antes);
+  });
+
+  it("pedirEsclarecimento deixa o ticket aguardando o cliente, com o pedido como resposta e sem categoria", async () => {
+    const t = await repo.criar({ mensagem: "asdfgh" });
+    const depois = await repo.pedirEsclarecimento(t.id, { assunto: "Mensagem não compreendida", resposta: "Pode descrever novamente?", tentativas: 1 });
+    expect(depois).toMatchObject({
+      status: "aguardando_cliente",
+      categoria: null,
+      prioridade: null,
+      assunto: "Mensagem não compreendida",
+      respostaSugerida: null,
+      respostaFinal: "Pode descrever novamente?",
+      revisaoAcao: null,
+      tentativasIa: 1,
+      erroIa: null,
+    });
+    expect(await repo.pedirEsclarecimento(999_999, { assunto: "x", resposta: "y", tentativas: 1 })).toBeUndefined();
+  });
+
+  it("o banco aceita o status aguardando_cliente e continua recusando status inventados", async () => {
+    await expect(pool.query("INSERT INTO tickets (mensagem, status) VALUES ('x', 'aguardando_cliente')")).resolves.toBeDefined();
+    await expect(pool.query("INSERT INTO tickets (mensagem, status) VALUES ('x', 'inventado')")).rejects.toThrow();
+  });
+
+  it("a migração 005 preserva tickets que já existiam em outros status", async () => {
+    const outroSchema = `teste_${randomUUID().replace(/-/g, "")}`;
+    await admin.query(`CREATE SCHEMA ${outroSchema}`);
+    const outroPool = new Pool({ connectionString: url, options: `-c search_path=${outroSchema}` });
+    try {
+      // banco "antigo": só as migrações 001 a 004, com tickets em vários status
+      const pasta = path.join(__dirname, "migrations");
+      const antigas = (await fs.readdir(pasta)).filter((a) => a.endsWith(".sql") && a < "005").sort();
+      for (const arquivo of antigas) await outroPool.query(await fs.readFile(path.join(pasta, arquivo), "utf8"));
+      await outroPool.query("INSERT INTO tickets (mensagem, status) VALUES ('a', 'respondido'), ('b', 'aguardando_revisao'), ('c', 'classificacao_manual')");
+
+      await outroPool.query(await fs.readFile(path.join(pasta, "005_aguardando_cliente.sql"), "utf8"));
+
+      const { rows } = await outroPool.query<{ status: string }>("SELECT status FROM tickets ORDER BY id");
+      expect(rows.map((r) => r.status)).toEqual(["respondido", "aguardando_revisao", "classificacao_manual"]);
+      await expect(outroPool.query("INSERT INTO tickets (mensagem, status) VALUES ('d', 'aguardando_cliente')")).resolves.toBeDefined();
+    } finally {
+      await outroPool.end();
+      await admin.query(`DROP SCHEMA IF EXISTS ${outroSchema} CASCADE`);
+    }
   });
 });

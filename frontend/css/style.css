@@ -173,6 +173,9 @@ tr.detalhe td { background: #F7F9FB; }
 }
 .resposta-final { margin: 0; }
 
+/* Sessões de atendimento: aviso de resposta nova em aba que não está aberta */
+.aba-nova { display: inline-block; width: 8px; height: 8px; margin-left: .4rem; border-radius: 50%; background: #0E8F6B; vertical-align: middle; }
+
 /* Setores: quadro Kanban, três colunas por linha */
 .painel.setores { max-width: 1440px; }
 .kanban-setores { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 1rem; align-items: start; }
@@ -181,28 +184,22 @@ tr.detalhe td { background: #F7F9FB; }
 .kanban-contagem { color: var(--tinta-suave); font-weight: 400; }
 .kanban-lista { display: grid; gap: .7rem; }
 .kanban-card { display: grid; gap: .55rem; min-width: 0; padding: .75rem; border: 1px solid var(--linha); border-radius: 9px; background: var(--fundo); }
-.kanban-card-topo { display: flex; align-items: center; justify-content: space-between; gap: .5rem; }
-.kanban-titulo { margin: 0; font-size: .95rem; overflow-wrap: anywhere; }
-.kanban-mensagem { margin: 0; color: var(--tinta-suave); font-size: .84rem; overflow-wrap: anywhere; }
+.kanban-card-cabecalho { display: flex; align-items: center; gap: .5rem; min-width: 0; }
+.kanban-card-cabecalho .linha-toggle { flex: 1; }
+.kanban-protocolo { flex: 0 0 auto; color: var(--tinta-suave); font-size: .78rem; white-space: nowrap; }
+.kanban-card .linha-toggle { width: 100%; font-weight: 500; text-align: left; overflow-wrap: anywhere; }
+.kanban-card-cabecalho .linha-toggle { width: auto; }
+.kanban-card .linha-toggle:hover { text-decoration: underline; }
+.kanban-card p { margin: 0; overflow-wrap: anywhere; }
+.kanban-card h2 { margin: 0 0 .3rem; color: var(--tinta-suave); font-size: .9rem; font-weight: 500; }
+.kanban-detalhe-grade { gap: 1rem; }
 .kanban-meta { color: var(--tinta-suave); font-size: .78rem; }
-.kanban-resposta { display: grid; gap: .4rem; padding-top: .45rem; border-top: 1px solid var(--linha); }
-.kanban-resposta h4 { margin: .35rem 0 0; color: var(--tinta-suave); font-size: .8rem; font-weight: 500; }
-.kanban-resposta p { margin: 0; font-size: .86rem; overflow-wrap: anywhere; }
-.kanban-revisao { margin-top: .35rem; }
-.kanban-revisao .review-actions button { padding: .35rem .65rem; font-size: .82rem; }
 .kanban-abrir {
   display: inline-flex; justify-content: center; padding: .4rem .7rem;
   border: 1px solid var(--acento); border-radius: 8px; color: var(--acento); text-decoration: none; font-size: .85rem; font-weight: 500;
 }
 .kanban-abrir:hover { background: var(--acento); color: #fff; }
-.kanban-vazio { margin: 0; color: var(--tinta-suave); font-size: .84rem; }
-.kanban-vazio { padding: .75rem 0; }
-.kanban-card .linha-toggle { width: 100%; font-weight: 500; text-align: left; overflow-wrap: anywhere; }
-.kanban-card .linha-toggle:hover { text-decoration: underline; }
-.kanban-detalhe-grade { gap: 1rem; }
-.kanban-card h2 { margin: 0 0 .3rem; color: var(--tinta-suave); font-size: .9rem; font-weight: 500; }
-.kanban-card p { margin: 0; overflow-wrap: anywhere; }
 .kanban-rodape { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .5rem; }
-
-/* Sessões de atendimento: aviso de resposta nova em aba que não está aberta */
-.aba-nova { display: inline-block; width: 8px; height: 8px; margin-left: .4rem; border-radius: 50%; background: #0E8F6B; vertical-align: middle; }
+.kanban-vazio { margin: 0; padding: .75rem 0; color: var(--tinta-suave); font-size: .84rem; }
+.kanban-revisao { margin-top: .35rem; }
+.kanban-revisao .review-actions button { padding: .35rem .65rem; font-size: .82rem; }

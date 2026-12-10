@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { ErroProvedor } from "./ai.provider";
 import { classificacaoSchema } from "./ai.schema";
-import { classificarPorPalavras, MockProvider, MODOS_MOCK } from "./mock.provider";
+import { classificarPorPalavras, mensagemCompreensivel, MockProvider, MODOS_MOCK } from "./mock.provider";
 
 const mock = (modo: (typeof MODOS_MOCK)[number] = "normal") => new MockProvider({ modo, latenciaMs: 0 });
 const MENSAGEM = "Fui cobrado duas vezes no cartão, preciso do estorno";
@@ -131,5 +131,37 @@ describe("MockProvider", () => {
     expect(JSON.parse(await provider.classificar(MENSAGEM)).categoria).toBe("financeiro");
     const quebrado = await provider.classificar(MENSAGEM);
     expect(() => JSON.parse(quebrado)).toThrow();
+  });
+});
+
+describe("IA simulada: mensagem que ela não entende", () => {
+  it.each(["oi", "Bom dia", "asdfgh", "kkkkkkkk", "????", "123456", "Preciso de ajuda", "tenho um problema", "teste", "bla bla bla", "teste teste teste", "sim sim", "não não não"])(
+    "'%s' não é compreendida",
+    (mensagem) => expect(mensagemCompreensivel(mensagem)).toBe(false),
+  );
+
+  it.each([
+    "Fui cobrado duas vezes no cartão",
+    "Meu pedido atrasou",
+    "Preciso da segunda via do boleto",
+    "Vocês têm vaga de estágio?",
+    "Gostaria de falar sobre uma parceria comercial",
+    "Dúvida: como faço para trocar o e-mail?",
+  ])("'%s' é compreendida", (mensagem) => expect(mensagemCompreensivel(mensagem)).toBe(true));
+
+  it("devolve entendeu:false (e o texto padrão) para uma mensagem sem conteúdo", async () => {
+    const dados = JSON.parse(await mock().classificar("asdfgh"));
+    expect(dados).toMatchObject({ entendeu: false, categoria: "outros", prioridade: "baixa", assunto: "Mensagem não compreendida" });
+    expect(classificacaoSchema.safeParse(dados).success).toBe(true);
+  });
+
+  it("o marcador [falha:nao_entendi] força o aviso mesmo numa mensagem clara", async () => {
+    const dados = JSON.parse(await mock().classificar("Fui cobrado duas vezes [falha:nao_entendi]"));
+    expect(dados.entendeu).toBe(false);
+  });
+
+  it("o modo nao_entendi vale para qualquer mensagem; o modo normal segue classificando as claras", async () => {
+    expect(JSON.parse(await mock("nao_entendi").classificar(MENSAGEM)).entendeu).toBe(false);
+    expect(JSON.parse(await mock().classificar(MENSAGEM))).toMatchObject({ categoria: "financeiro" });
   });
 });

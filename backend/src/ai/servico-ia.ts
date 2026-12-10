@@ -2,6 +2,7 @@ import type { TicketRepository } from "../tickets/ticket.repository";
 import type { Ticket } from "../tickets/ticket.types";
 import type { AiProvider } from "./ai.provider";
 import { classificarTicket, type ContextoClassificacao } from "./classificar-ticket";
+import { classificarMensagem, type ResultadoClassificacao } from "./classificador";
 import { CircuitBreaker, type SituacaoCircuito } from "./circuit-breaker";
 import { FilaClassificacao } from "./fila-classificacao";
 import { MockProvider } from "./mock.provider";
@@ -42,6 +43,9 @@ export interface ServicoIa {
   fila: FilaClassificacao;
   // Classifica um ticket (usado logo depois de criá-lo, em segundo plano).
   classificar(ticket: Ticket): Promise<void>;
+  // Verifica a mensagem ANTES de protocolar. Uma única chamada (sem retentativas): se falhar,
+  // o ticket é salvo e o fluxo assíncrono normal assume, para não perder a mensagem.
+  verificar(mensagem: string): Promise<ResultadoClassificacao>;
   status(): Promise<StatusIa>;
 }
 
@@ -101,6 +105,10 @@ export function criarServicoIa(
     breaker,
     fila,
     classificar,
+    // Chamada única e rápida para decidir se a mensagem deve virar protocolo.
+    // Resposta inválida ou IA indisponível não bloqueiam o cliente: o ticket é salvo e processado depois.
+    verificar: (mensagem: string) =>
+      classificarMensagem(provider, mensagem, { ...contexto, maxRetentativas: 0, retentativasRede: 0 }),
     async status() {
       const status: StatusIa = {
         provedor: provider.nome,

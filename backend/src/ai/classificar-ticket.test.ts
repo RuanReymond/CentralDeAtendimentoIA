@@ -4,6 +4,7 @@ import { CircuitBreaker } from "./circuit-breaker";
 import { classificarTicket, type ContextoClassificacao } from "./classificar-ticket";
 import { calcularEspera } from "./espera";
 import { InMemoryTicketRepository } from "../tickets/ticket.repository";
+import { MENSAGEM_NAO_ENTENDI } from "./nao-entendi";
 
 const T0 = Date.now();
 let deslocamentoMs = 0; // avança o "relógio" do teste
@@ -168,5 +169,45 @@ describe("classificarTicket: quando desistir de esperar a IA", () => {
 
     await classificarTicket(repo, provedor(valida), ticket, contexto({ breaker }));
     expect((await repo.buscarPorId(ticket.id))?.status).toBe("classificacao_manual");
+  });
+});
+
+describe("classificarTicket: a IA não entendeu a mensagem", () => {
+  it("o ticket espera o cliente e já carrega o pedido padrão para ele descrever o problema de novo", async () => {
+    const ticket = await novoTicket("asdfgh");
+    await classificarTicket(repo, provedor(JSON.stringify({ entendeu: false })), ticket, contexto());
+    expect(await repo.buscarPorId(ticket.id)).toMatchObject({
+      status: "aguardando_cliente",
+      categoria: null,
+      prioridade: null,
+      assunto: "Mensagem não compreendida",
+      respostaSugerida: null,
+      respostaFinal: MENSAGEM_NAO_ENTENDI,
+      revisaoAcao: null,
+      tentativasIa: 1,
+      erroIa: null,
+    });
+  });
+
+  it("usa o texto padrão e não o que a IA escreveu, e não gasta retentativa", async () => {
+    const chamadas = vi.fn(async () => JSON.stringify({ entendeu: false, categoria: "rh", respostaSugerida: "Texto livre da IA" }));
+    const ticket = await novoTicket("???");
+    await classificarTicket(repo, { nome: "teste", classificar: chamadas }, ticket, contexto());
+    expect(chamadas).toHaveBeenCalledTimes(1);
+    expect((await repo.buscarPorId(ticket.id))?.respostaFinal).toBe(MENSAGEM_NAO_ENTENDI);
+  });
+
+  it("não entra nas métricas de revisão nem pode ser aprovado como sugestão", async () => {
+    const ticket = await novoTicket("oi");
+    await classificarTicket(repo, provedor(JSON.stringify({ entendeu: false })), ticket, contexto());
+    const salvo = await repo.buscarPorId(ticket.id);
+    expect(salvo?.revisaoAcao).toBeNull();
+    expect(await repo.registrarRevisao(ticket.id, { respostaFinal: "x", revisaoAcao: "aprovado", revisadoEm: new Date(), sugestaoAlterada: false, status: "respondido", erroIa: null })).toBeUndefined();
+  });
+
+  it("entendeu true continua indo para revisão humana", async () => {
+    const ticket = await novoTicket();
+    await classificarTicket(repo, provedor(JSON.stringify({ ...JSON.parse(valida), entendeu: true })), ticket, contexto());
+    expect(await repo.buscarPorId(ticket.id)).toMatchObject({ status: "aguardando_revisao", categoria: "financeiro" });
   });
 });

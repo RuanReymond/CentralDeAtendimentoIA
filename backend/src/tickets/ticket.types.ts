@@ -7,6 +7,7 @@ export const STATUS_TICKET = [
   "aguardando_ia",
   "aguardando_revisao",
   "classificacao_manual",
+  "aguardando_cliente", // a IA não entendeu a mensagem e pediu ao cliente que descreva o problema de novo
   "respondido",
 ] as const;
 export const REVISAO_ACOES = ["aprovado", "editado", "descartado"] as const;
@@ -54,6 +55,14 @@ export interface DadosClassificacao {
 export interface FalhaClassificacao {
   erro: string;
   respostaBruta: string | null;
+  tentativas: number;
+}
+
+// A IA não entendeu a mensagem: o ticket espera o cliente descrever o problema de novo.
+// "resposta" é o texto padrão enviado ao cliente (fica em respostaFinal); "tentativas" = chamadas feitas à IA nesta rodada.
+export interface PedidoEsclarecimento {
+  assunto: string;
+  resposta: string;
   tentativas: number;
 }
 

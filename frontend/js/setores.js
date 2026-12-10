@@ -101,6 +101,8 @@ function renderRevisao(t) {
 function renderTicket(t) {
   const cartao = criar("article", "kanban-card");
   const id = t.id;
+  const cabecalho = criar("div", "kanban-card-cabecalho");
+  const protocolo = criar("span", "kanban-protocolo num", formatarProtocolo(t.id));
   const btn = criar("button", "linha-toggle", t.assunto || resumirTexto(t.mensagem));
   btn.type = "button";
   btn.setAttribute("aria-expanded", String(abertos.has(id)));
@@ -108,7 +110,8 @@ function renderTicket(t) {
     if (abertos.has(id)) abertos.delete(id); else abertos.add(id);
     render();
   });
-  cartao.appendChild(btn);
+  cabecalho.append(protocolo, btn);
+  cartao.appendChild(cabecalho);
 
   if (!abertos.has(id)) return cartao;
 
@@ -123,7 +126,7 @@ function renderTicket(t) {
   cartao.appendChild(grade);
 
   const rodape = criar("div", "kanban-rodape");
-  const meta = criar("small", "kanban-meta", `${formatarProtocolo(t.id)} · ${PRIORIDADES[t.prioridade] || "Pendente"} · ${STATUS[t.status] || t.status}`);
+  const meta = criar("small", "kanban-meta", `${PRIORIDADES[t.prioridade] || "Pendente"} · ${STATUS[t.status] || t.status}`);
   const abrir = criar("a", "kanban-abrir", "Abrir atendimento");
   abrir.href = `index.html?ticket=${encodeURIComponent(String(t.id))}`;
   rodape.append(meta, abrir);
@@ -141,19 +144,23 @@ function formatarData(iso) {
   return new Date(iso).toLocaleString("pt-BR", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" });
 }
 
+function chaveSetor(t) {
+  return CATEGORIAS[t.categoria] ? t.categoria : "sem_categoria";
+}
+
 function render() {
   sincronizarRascunhos();
   quadro.replaceChildren();
 
-  const categorias = Object.entries(CATEGORIAS);
-  for (const [chave, meta] of categorias) {
+  const setores = [...Object.entries(CATEGORIAS), ["sem_categoria", SEM_CATEGORIA]];
+  for (const [chave, meta] of setores) {
     const coluna = criar("section", "kanban-setor");
     coluna.dataset.setor = chave;
     const titulo = criar("h2", "kanban-setor-titulo", meta.depto || meta.nome);
     titulo.append(criar("span", "kanban-contagem", String(0)));
     const lista = criar("div", "kanban-lista");
 
-    const doSetor = tickets.filter((t) => t.categoria === chave);
+    const doSetor = tickets.filter((ticket) => chaveSetor(ticket) === chave);
     titulo.querySelector(".kanban-contagem").textContent = String(doSetor.length);
     if (doSetor.length) {
       for (const ticket of doSetor) lista.appendChild(renderTicket(ticket));

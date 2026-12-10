@@ -20,7 +20,7 @@ export function createApp(repo: TicketRepository = new InMemoryTicketRepository(
     res.json({ status: "ok" });
   });
 
-  app.use("/tickets", criarTicketRouter(repo, servicoIa?.classificar));
+  app.use("/tickets", criarTicketRouter(repo, servicoIa?.classificar, servicoIa?.verificar));
   app.use(criarRevisaoRouter(repo));
   if (servicoIa) app.use("/ia", criarIaRouter(servicoIa));
 

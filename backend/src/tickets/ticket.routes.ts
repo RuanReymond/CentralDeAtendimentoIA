@@ -1,27 +1,59 @@
 import { Router } from "express";
+import type { ResultadoClassificacao } from "../ai/classificador";
+import { MENSAGEM_NAO_ENTENDI } from "../ai/nao-entendi";
 import type { TicketRepository } from "./ticket.repository";
 import { criarTicketSchema, formatarErros } from "./ticket.schema";
 import type { Ticket } from "./ticket.types";
 
-// "classificar" (opcional) roda em segundo plano depois que o ticket já foi salvo e respondido.
-export function criarTicketRouter(repo: TicketRepository, classificar?: (ticket: Ticket) => Promise<void>) {
+function processarEmSegundoPlano(classificar: (ticket: Ticket) => Promise<void>, ticket: Ticket) {
+  classificar(ticket).catch((erro) => console.error(`Falha ao processar o ticket #${ticket.id}:`, erro));
+}
+
+// "verificar" (opcional) consulta a IA ANTES de criar o ticket: se ela não entender a mensagem,
+// nada é salvo e nenhum protocolo é gerado. "classificar" (opcional) roda em segundo plano para
+// os casos em que a verificação não pôde decidir (IA indisponível ou resposta inválida).
+export function criarTicketRouter(
+  repo: TicketRepository,
+  classificar?: (ticket: Ticket) => Promise<void>,
+  verificar?: (mensagem: string) => Promise<ResultadoClassificacao>,
+) {
   const router = Router();
 
-  // Recebe a mensagem do cliente e salva como "recebido" ANTES de qualquer chamada à IA,
-  // para que o cliente nunca perca a mensagem.
   router.post("/", async (req, res) => {
     const resultado = criarTicketSchema.safeParse(req.body);
     if (!resultado.success) {
       res.status(400).json({ erro: "dados_invalidos", detalhes: formatarErros(resultado.error) });
       return;
     }
-    const ticket = await repo.criar({ mensagem: resultado.data.mensagem });
-    res.status(201).json(ticket);
+    const { mensagem } = resultado.data;
 
-    // A resposta ao cliente já foi enviada; a IA trabalha depois, sem fazê-lo esperar.
-    if (classificar) {
-      classificar(ticket).catch((erro) => console.error(`Falha ao processar o ticket #${ticket.id}:`, erro));
+    if (verificar) {
+      const verificacao = await verificar(mensagem);
+
+      // A IA não entendeu: não protocola. O cliente recebe só o pedido para descrever de novo.
+      if (verificacao.ok && !verificacao.classificacao.entendeu) {
+        res.status(200).json({ protocolado: false, entendeu: false, mensagem: MENSAGEM_NAO_ENTENDI });
+        return;
+      }
+
+      const ticket = await repo.criar({ mensagem });
+
+      // Entendeu: o protocolo já sai classificado.
+      if (verificacao.ok) {
+        const classificado = await repo.aplicarClassificacao(ticket.id, verificacao.classificacao, verificacao.tentativas);
+        res.status(201).json(classificado ?? ticket);
+        return;
+      }
+
+      // IA indisponível ou resposta inválida: preserva a mensagem e deixa o fluxo existente cuidar dela.
+      res.status(201).json(ticket);
+      if (classificar) processarEmSegundoPlano(classificar, ticket);
+      return;
     }
+
+    const ticket = await repo.criar({ mensagem });
+    res.status(201).json(ticket);
+    if (classificar) processarEmSegundoPlano(classificar, ticket);
   });
 
   router.get("/", async (_req, res) => {

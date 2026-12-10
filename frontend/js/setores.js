@@ -145,14 +145,15 @@ function formatarData(iso) {
 }
 
 function chaveSetor(t) {
-  return CATEGORIAS[t.categoria] ? t.categoria : "sem_categoria";
+  // Tickets sem categoria ficam na coluna "Sem categoria" (codigo "outros").
+  return CATEGORIAS[t.categoria] ? t.categoria : "outros";
 }
 
 function render() {
   sincronizarRascunhos();
   quadro.replaceChildren();
 
-  const setores = [...Object.entries(CATEGORIAS), ["sem_categoria", SEM_CATEGORIA]];
+  const setores = Object.entries(CATEGORIAS); // 5 setores: Financeiro, Suporte Técnico, Comercial, Entrega, Sem categoria
   for (const [chave, meta] of setores) {
     const coluna = criar("section", "kanban-setor");
     coluna.dataset.setor = chave;

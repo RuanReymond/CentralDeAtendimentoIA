@@ -3,8 +3,8 @@ const CATEGORIAS = {
   financeiro:      { nome: "Financeiro",      cor: "#1F6FEB", depto: "Financeiro" },
   suporte_tecnico: { nome: "Suporte técnico", cor: "#7A3FD1", depto: "Suporte Técnico" },
   comercial:       { nome: "Comercial",       cor: "#0E8F6B", depto: "Comercial" },
-  entrega:         { nome: "Entrega",         cor: "#C2620A", depto: "Logística" },
-  outros:          { nome: "Outros",          cor: "#6B7785", depto: "Triagem geral" }
+  entrega:         { nome: "Entrega",         cor: "#C2620A", depto: "Entrega" },
+  outros:          { nome: "Outros",          cor: "#6B7785", depto: "Sem categoria" }
 };
 
 // Ticket sem categoria: a IA ainda não respondeu ou o ticket foi para classificação manual.

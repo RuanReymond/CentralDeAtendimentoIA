@@ -41,6 +41,17 @@ describe.skipIf(!url)("PgTicketRepository (PostgreSQL real)", () => {
     expect(rows.map((r) => r.codigo).sort()).toEqual([...CATEGORIAS].sort());
   });
 
+  it("os setores têm os nomes pedidos", async () => {
+    const { rows } = await pool.query<{ codigo: string; nome: string }>("SELECT codigo, nome FROM departamentos ORDER BY id");
+    expect(rows).toEqual([
+      { codigo: "financeiro", nome: "Financeiro" },
+      { codigo: "suporte_tecnico", nome: "Suporte Técnico" },
+      { codigo: "comercial", nome: "Comercial" },
+      { codigo: "entrega", nome: "Entrega" },
+      { codigo: "outros", nome: "Sem categoria" },
+    ]);
+  });
+
   it("cria ticket 'recebido' sem classificação", async () => {
     const ticket = await repo.criar({ mensagem: "Fui cobrado duas vezes" });
     expect(ticket).toMatchObject({
@@ -134,7 +145,7 @@ describe.skipIf(!url)("PgTicketRepository (PostgreSQL real)", () => {
 
   it("aplica as migrações uma única vez e novos tickets começam com 0 tentativas", async () => {
     const { rows } = await pool.query<{ nome: string }>("SELECT nome FROM _migracoes ORDER BY nome");
-    expect(rows.map((r) => r.nome)).toEqual(["001_inicial.sql", "002_resposta_bruta_ia.sql", "003_fila_ia.sql", "004_revisao_humana.sql", "005_aguardando_cliente.sql"]);
+    expect(rows.map((r) => r.nome)).toEqual(["001_inicial.sql", "002_resposta_bruta_ia.sql", "003_fila_ia.sql", "004_revisao_humana.sql", "005_aguardando_cliente.sql", "006_renomear_setores.sql"]);
     expect((await repo.criar({ mensagem: "novo" })).tentativasIa).toBe(0);
   });
 

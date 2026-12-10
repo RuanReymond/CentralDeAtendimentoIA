@@ -291,7 +291,7 @@ src/
 │   └── ia.routes.ts             rotas /ia (status e simulação de queda)
 ├── db/
 │   ├── pool.ts, migrar.ts       conexão e migrações
-│   ├── migrations/              001_inicial, 002_resposta_bruta_ia, 003_fila_ia, 004_revisao_humana, 005_aguardando_cliente
+│   ├── migrations/              001_inicial, 002_resposta_bruta_ia, 003_fila_ia, 004_revisao_humana, 005_aguardando_cliente, 006_renomear_setores
 │   └── pg-ticket.repository.ts
 ├── middlewares/error-handler.ts
 └── tickets/                     tipos, schema de entrada, repositório em memória, rotas

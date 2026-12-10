@@ -6,6 +6,14 @@ O sistema identifica o assunto, a categoria, a prioridade e o setor responsável
 
 > A IA não responde automaticamente ao cliente. A decisão final permanece com o atendente.
 
+## Documentação
+
+- [Documentação completa](docs/README.md)
+- [Arquitetura em português](docs/pt-BR/arquitetura.md) · [Architecture in English](docs/en/architecture.md)
+- [Guia de desenvolvimento em português](docs/pt-BR/desenvolvimento.md) · [Development guide in English](docs/en/development.md)
+
+As capturas de tela da aplicação estão disponíveis em [`docs/assets`](docs/assets).
+
 ## Como funciona
 
 ```text

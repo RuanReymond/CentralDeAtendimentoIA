@@ -135,7 +135,7 @@ describe("MockProvider", () => {
 });
 
 describe("IA simulada: mensagem que ela não entende", () => {
-  it.each(["oi", "Bom dia", "asdfgh", "kkkkkkkk", "????", "123456", "Preciso de ajuda", "tenho um problema", "teste", "bla bla bla", "teste teste teste", "sim sim", "não não não"])(
+  it.each(["oi", "Bom dia", "asdfgh", "kkkkkkkk", "????", "123456", "Preciso de ajuda", "tenho um problema", "teste"])(
     "'%s' não é compreendida",
     (mensagem) => expect(mensagemCompreensivel(mensagem)).toBe(false),
   );

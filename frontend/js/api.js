@@ -42,6 +42,12 @@ function lerTickets() {
   return requisicao("/tickets");
 }
 
+// Acompanhamento feito pelo CLIENTE: o servidor só devolve o ticket que pertence ao token (guardado no navegador
+// de quem abriu o atendimento) e só a resposta já liberada, nunca os dados dos outros clientes.
+function lerAcompanhamento(id, token) {
+  return requisicao(`/tickets/${id}/acompanhamento`, { headers: { "X-Token-Cliente": token } });
+}
+
 // Situação da IA: circuit breaker e fila de tickets esperando.
 function lerStatusIa() {
   return requisicao("/ia/status");

@@ -40,6 +40,15 @@ export interface Ticket {
 
 export interface NovoTicket {
   mensagem: string;
+  // Hash do token que dá ao cliente acesso ao próprio ticket (ver token-cliente.ts). Nunca faz parte do Ticket devolvido pela API.
+  tokenClienteHash?: string;
+}
+
+// O que o cliente pode ver do próprio ticket: só se já há resposta e qual é. Nada de categoria, sugestão da IA ou dados internos.
+export interface AcompanhamentoCliente {
+  id: number;
+  status: StatusTicket;
+  resposta: string | null;
 }
 
 // Dados que a IA preenche no ticket depois de classificar a mensagem.

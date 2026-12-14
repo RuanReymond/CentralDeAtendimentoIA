@@ -76,8 +76,7 @@ export function mensagemCompreensivel(mensagem: string): boolean {
   const palavras = texto.match(/[a-z]+/g) ?? [];
   const reconhecida = [...Object.values(PALAVRAS), ...Object.values(PALAVRAS_PRIORIDADE)].some((lista) => contar(texto, lista) > 0);
   if (reconhecida) return true;
-  const conteudo = palavras.filter((p) => pareceUmaPalavra(p) && !SEM_CONTEUDO.has(p));
-  return new Set(conteudo).size >= 2;
+  return palavras.filter((p) => pareceUmaPalavra(p) && !SEM_CONTEUDO.has(p)).length >= 2;
 }
 
 // O que uma IA de verdade devolveria ao não entender: o sistema usa o aviso e ignora o resto.

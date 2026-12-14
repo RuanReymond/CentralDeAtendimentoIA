@@ -33,7 +33,8 @@ Sem `DATABASE_URL` no `.env`, o servidor usa armazenamento em memória (os dados
 | Método | Rota | Descrição |
 |---|---|---|
 | GET | `/health` | verifica se a API está no ar |
-| POST | `/tickets` | verifica a mensagem com a IA antes de protocolar. Corpo: `{ "mensagem": "texto" }` (1 a 2000 caracteres). Se a IA não entender: `200 { "protocolado": false, "entendeu": false, "mensagem": "..." }`, sem criar ticket. Se entender: `201` com o ticket já classificado. Se a IA estiver indisponível ou devolver resposta inválida: `201` com o ticket em `recebido`, processado em segundo plano |
+| POST | `/tickets` | cria um ticket. Corpo: `{ "mensagem": "texto" }` (1 a 2000 caracteres). A resposta inclui `tokenCliente`, mostrado **só nesta vez** |
+| GET | `/tickets/:id/acompanhamento` | **acesso do cliente ao próprio ticket.** Exige o header `X-Token-Cliente`; devolve só `{ id, status, resposta }`. Sem token: `401 token_obrigatorio`; token errado/de outro ticket/ticket inexistente: `404 ticket_nao_encontrado` |
 | GET | `/tickets` | lista os tickets, do mais recente para o mais antigo |
 | GET | `/tickets/:id` | busca um ticket |
 | POST | `/tickets/:id/categoria` | humano troca `categoria`; body `{ "categoria": "entrega" }`; valores permitidos: `financeiro`, `suporte_tecnico`, `comercial`, `entrega`, `outros` |
@@ -44,15 +45,17 @@ Sem `DATABASE_URL` no `.env`, o servidor usa armazenamento em memória (os dados
 | DELETE | `/ia/simulacao/queda` | **só com a IA simulada.** Restaura a IA |
 
 Erros seguem o formato `{ "erro": "codigo", ... }`: `dados_invalidos` e `json_invalido` (400),
-`ticket_nao_encontrado` (404), `banco_indisponivel` (503) e `erro_interno` (500).
+`token_obrigatorio` (401), `ticket_nao_encontrado` (404), `banco_indisponivel` (503) e `erro_interno` (500).
 
 Campos do ticket: `id`, `mensagem`, `categoria`, `prioridade`, `assunto`, `respostaSugerida`, `status`, `criadoEm` e, sobre a IA:
 `tentativasIa` (chamadas feitas no total), `erroIa` (por que falhou ou por que espera), `respostaBrutaIa` (última resposta
 recebida, só guardada quando falha), `tentativasFila` (quantas vezes entrou na fila) e `proximaTentativaEm` (quando a fila tenta de novo).
 Revisão humana: `respostaFinal`, `revisaoAcao`, `revisadoEm`, `sugestaoAlterada`; `respostaSugerida` preserva a sugestão original.
 
+O token do cliente (`tokenCliente`) é gerado no servidor (32 bytes aleatórios), e o banco guarda só o hash SHA-256 (`token_cliente_hash`, migração 006). Ele nunca aparece em `GET /tickets` nem em `GET /tickets/:id`. Tickets criados antes da migração 006 ficam sem token e não podem ser acompanhados pelo chat.
+
 ## Como um ticket é processado
-1. `POST /tickets` faz **uma única chamada de verificação** à IA antes de salvar. Se `entendeu=false`, **nada é salvo e nenhum protocolo é gerado**: o cliente recebe o pedido padrão para descrever o problema de novo. Se `entendeu=true`, o ticket é salvo e devolvido já classificado (`aguardando_revisao`). Se a verificação não puder decidir (IA indisponível ou resposta inválida), o ticket é salvo como `recebido` e o fluxo em segundo plano abaixo assume, para a mensagem não se perder.
+1. `POST /tickets` salva o ticket com status `recebido` e **responde na hora** ao cliente.
 2. Em segundo plano, o backend pede à IA a classificação, passando pelo **circuit breaker**.
 3. **A IA responde:** limpa o texto, normaliza os valores e valida com o Zod. Se for inválida, pede de novo (até
    `IA_MAX_RETENTATIVAS` vezes, sem espera) mostrando à IA o que veio e o que estava errado. Se continuar inválida, o
@@ -94,7 +97,7 @@ O modo vem de `IA_MOCK_MODO` no `.env`:
 | `timeout` | IA que não responde | retentativas com espera crescente, depois fila |
 | `indisponivel` | erro 503 do provedor | retentativas com espera crescente, depois fila |
 | `instavel` | falha de forma aleatória em ~30% das chamadas | mistura de resultados |
-| `nao_entendi` | a IA responde `entendeu: false` (não é uma falha) | na verificação inicial: o cliente recebe o pedido padrão para descrever o problema de novo, **sem ticket nem protocolo**. Se a verificação inicial falhou e o ticket já existe, ele fica `aguardando_cliente` |
+| `nao_entendi` | a IA responde `entendeu: false` (não é uma falha) | o cliente recebe o pedido padrão para descrever o problema de novo; ticket `aguardando_cliente` |
 
 **Falha sob demanda, pelo chat:** escreva `[falha:nome_do_modo]` na mensagem e só aquele ticket usa o modo escolhido.
 Com um número, a IA erra só nas primeiras chamadas: `Meu pedido atrasou [falha:json_quebrado:1]`.
@@ -291,7 +294,7 @@ src/
 │   └── ia.routes.ts             rotas /ia (status e simulação de queda)
 ├── db/
 │   ├── pool.ts, migrar.ts       conexão e migrações
-│   ├── migrations/              001_inicial, 002_resposta_bruta_ia, 003_fila_ia, 004_revisao_humana, 005_aguardando_cliente, 006_renomear_setores
+│   ├── migrations/              001_inicial, 002_resposta_bruta_ia, 003_fila_ia, 004_revisao_humana, 005_aguardando_cliente
 │   └── pg-ticket.repository.ts
 ├── middlewares/error-handler.ts
 └── tickets/                     tipos, schema de entrada, repositório em memória, rotas

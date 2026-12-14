@@ -7,12 +7,11 @@ import { InMemoryTicketRepository } from "./ticket.repository";
 import type { Ticket } from "./ticket.types";
 
 let app: ReturnType<typeof createApp>;
-let repo: InMemoryTicketRepository;
 
 beforeEach(() => {
   vi.spyOn(console, "log").mockImplementation(() => {});
   vi.spyOn(console, "warn").mockImplementation(() => {});
-  repo = new InMemoryTicketRepository();
+  const repo = new InMemoryTicketRepository();
   const servico = criarServicoIa(repo, new MockProvider({ latenciaMs: 30 }), {
     timeoutMs: 150,
     maxRetentativas: 2,
@@ -45,11 +44,13 @@ async function aguardarClassificacao(id: number): Promise<Ticket> {
 const enviar = async (mensagem: string) => (await request(app).post("/tickets").send({ mensagem })).body as Ticket;
 
 describe("classificação automática dos tickets", () => {
-  it("verifica antes: se entendeu, já responde com o ticket classificado e o protocolo", async () => {
+  it("responde na hora com 'recebido' e depois o ticket é classificado", async () => {
     const res = await request(app).post("/tickets").send({ mensagem: "Fui cobrado duas vezes no cartão" });
     expect(res.status).toBe(201);
-    expect(res.body).toMatchObject({
-      id: expect.any(Number),
+    expect(res.body).toMatchObject({ status: "recebido", categoria: null, tentativasIa: 0 });
+
+    const ticket = await aguardarClassificacao(res.body.id);
+    expect(ticket).toMatchObject({
       status: "aguardando_revisao",
       categoria: "financeiro",
       prioridade: "urgente",
@@ -57,18 +58,7 @@ describe("classificação automática dos tickets", () => {
       erroIa: null,
       respostaBrutaIa: null,
     });
-    expect(res.body.respostaSugerida).toBeTruthy();
-  });
-
-  it("se a IA não entende, não protocola e não cria ticket", async () => {
-    const res = await request(app).post("/tickets").send({ mensagem: "oi" });
-    expect(res.status).toBe(200);
-    expect(res.body).toEqual({
-      protocolado: false,
-      entendeu: false,
-      mensagem: expect.stringContaining("não consegui entender"),
-    });
-    expect(await repo.listar()).toEqual([]);
+    expect(ticket.respostaSugerida).toBeTruthy();
   });
 
   it.each(["markdown", "texto_extra", "valores_formatados"])(
@@ -122,5 +112,29 @@ describe("IA que não responde: o ticket espera na fila (detalhes em ia.test.ts)
 
     expect((await aguardarClassificacao(ruim.id)).status).toBe("classificacao_manual");
     expect(await aguardarClassificacao(bom.id)).toMatchObject({ status: "aguardando_revisao", categoria: "financeiro" });
+  });
+});
+
+describe("mensagem que a IA não entende (ponta a ponta)", () => {
+  it.each(["asdfgh", "oi", "Preciso de ajuda", "Fui cobrado duas vezes [falha:nao_entendi]"])(
+    "'%s' recebe o pedido para descrever o problema de novo",
+    async (mensagem) => {
+      const ticket = await aguardarClassificacao((await enviar(mensagem)).id);
+      expect(ticket).toMatchObject({ status: "aguardando_cliente", categoria: null, revisaoAcao: null, tentativasIa: 1 });
+      expect(ticket.respostaFinal).toContain("não consegui entender");
+      expect(ticket.respostaFinal).toContain("descrevê-lo novamente");
+    },
+  );
+
+  it("o ticket que espera o cliente não pode ser aprovado, editado nem descartado como sugestão", async () => {
+    const ticket = await aguardarClassificacao((await enviar("asdfgh")).id);
+    const res = await request(app).post(`/tickets/${ticket.id}/revisao`).send({ acao: "aprovar" });
+    expect(res.status).toBe(409);
+    expect(res.body).toMatchObject({ erro: "revisao_nao_disponivel", status: "aguardando_cliente" });
+  });
+
+  it("uma mensagem clara continua indo para a revisão humana", async () => {
+    const ticket = await aguardarClassificacao((await enviar("Meu pedido atrasou")).id);
+    expect(ticket).toMatchObject({ status: "aguardando_revisao", categoria: "entrega" });
   });
 });

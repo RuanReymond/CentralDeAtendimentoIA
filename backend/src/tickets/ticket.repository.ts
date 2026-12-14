@@ -17,6 +17,8 @@ export interface TicketRepository {
   criar(dados: NovoTicket): Promise<Ticket>;
   listar(): Promise<Ticket[]>;
   buscarPorId(id: number): Promise<Ticket | undefined>;
+  // Só devolve o ticket se o hash do token do cliente for o gravado na criação (acesso do cliente ao próprio ticket).
+  buscarPorToken(id: number, tokenHash: string): Promise<Ticket | undefined>;
   // Grava o resultado da IA e muda o status para "aguardando_revisao".
   aplicarClassificacao(id: number, dados: DadosClassificacao, tentativas: number): Promise<Ticket | undefined>;
   // A IA não conseguiu: o ticket vai para "classificacao_manual" com o motivo e a resposta bruta guardados.
@@ -37,6 +39,7 @@ export interface TicketRepository {
 // Versão em memória: os dados somem quando o servidor reinicia.
 export class InMemoryTicketRepository implements TicketRepository {
   private tickets: Ticket[] = [];
+  private tokens = new Map<number, string>(); // id do ticket -> hash do token do cliente
   private proximoId = 1;
 
   async criar(dados: NovoTicket): Promise<Ticket> {
@@ -60,6 +63,7 @@ export class InMemoryTicketRepository implements TicketRepository {
       proximaTentativaEm: null,
     };
     this.tickets.push(ticket);
+    if (dados.tokenClienteHash) this.tokens.set(ticket.id, dados.tokenClienteHash);
     return { ...ticket };
   }
 
@@ -70,6 +74,12 @@ export class InMemoryTicketRepository implements TicketRepository {
   async buscarPorId(id: number): Promise<Ticket | undefined> {
     const ticket = this.tickets.find((t) => t.id === id);
     return ticket ? { ...ticket } : undefined;
+  }
+
+  async buscarPorToken(id: number, tokenHash: string): Promise<Ticket | undefined> {
+    const esperado = this.tokens.get(id);
+    if (!esperado || esperado !== tokenHash) return undefined;
+    return this.buscarPorId(id);
   }
 
   async aplicarClassificacao(id: number, dados: DadosClassificacao, tentativas: number): Promise<Ticket | undefined> {

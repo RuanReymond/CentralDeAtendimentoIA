@@ -62,10 +62,18 @@ export class PgTicketRepository implements TicketRepository {
 
   async criar(dados: NovoTicket): Promise<Ticket> {
     const { rows } = await this.pool.query<LinhaTicket>(
-      "INSERT INTO tickets (mensagem) VALUES ($1) RETURNING *",
-      [dados.mensagem],
+      "INSERT INTO tickets (mensagem, token_cliente_hash) VALUES ($1, $2) RETURNING *",
+      [dados.mensagem, dados.tokenClienteHash ?? null],
     );
     return paraTicket(rows[0]);
+  }
+
+  async buscarPorToken(id: number, tokenHash: string): Promise<Ticket | undefined> {
+    const { rows } = await this.pool.query<LinhaTicket>(
+      "SELECT * FROM tickets WHERE id = $1 AND token_cliente_hash = $2",
+      [id, tokenHash],
+    );
+    return rows[0] ? paraTicket(rows[0]) : undefined;
   }
 
   async listar(): Promise<Ticket[]> {
